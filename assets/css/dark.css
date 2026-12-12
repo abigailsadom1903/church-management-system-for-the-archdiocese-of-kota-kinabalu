@@ -1416,11 +1416,6 @@ html[data-theme="dark"] .home-stat:nth-child(n+3) { border-top: 1px solid #39284
 }
 html[data-theme="dark"] .auth-card input[readonly] { color: #bbbbc2; background: #1b1b2a; }
 html[data-theme="dark"] .link-btn { color: #cdb0f0; background: none; border: 0; }
-html[data-theme="dark"] .auth-or { color: var(--muted); }
-html[data-theme="dark"] .auth-or::before, html[data-theme="dark"] .auth-or::after { background: var(--line); }
-html[data-theme="dark"] .btn-google { color: #dfdfdf; background: #1d1724; border: 1px solid #3c3c51; }
-html[data-theme="dark"] .btn-google:hover, html[data-theme="dark"] .btn-google:focus-visible { background: #181829; border-color: #5b4d6a; }
-html[data-theme="dark"] .google-note { color: #93e7b6; }
 @media print {
 html[data-theme="dark"] body, html[data-theme="dark"] .dash { background: #1d1724 !important; }
 html[data-theme="dark"] .print-head { border-bottom: 2px solid #d4a72c; }
