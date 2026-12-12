@@ -1,0 +1,2 @@
+# Chat photos and videos are private: only event-chat-media.php sends them, after checking access.
+Require all denied

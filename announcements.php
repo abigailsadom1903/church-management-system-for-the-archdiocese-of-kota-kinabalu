@@ -84,8 +84,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // The church is read from the record itself, never trusted from the form.
         $isBulletin = $action === 'delete_bulletin';
         $stmt = $pdo->prepare($isBulletin
-            ? 'SELECT church_id, file_name, cover_image FROM bulletins WHERE bulletin_id = ?'
-            : 'SELECT church_id, is_pinned FROM announcements WHERE announcement_id = ?');
+            ? "SELECT church_id, file_name, cover_image FROM announcement_bulletin WHERE post_id = ? AND post_type = 'bulletin'"
+            : "SELECT church_id, is_pinned FROM announcement_bulletin WHERE post_id = ? AND post_type = 'announcement'");
         $stmt->execute([(int)($_POST['id'] ?? 0)]);
         $row = $stmt->fetch();
 
@@ -96,13 +96,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $id = (int)$_POST['id'];
             if ($action === 'toggle_pin') {
-                $pdo->prepare('UPDATE announcements SET is_pinned = ? WHERE announcement_id = ?')->execute([$row['is_pinned'] ? 0 : 1, $id]);
+                $pdo->prepare('UPDATE announcement_bulletin SET is_pinned = ? WHERE post_id = ?')->execute([$row['is_pinned'] ? 0 : 1, $id]);
                 $_SESSION['admin_flash'] = $row['is_pinned'] ? 'Announcement unpinned.' : 'Announcement pinned to the top.';
             } elseif ($action === 'delete_announcement') {
-                $pdo->prepare('DELETE FROM announcements WHERE announcement_id = ?')->execute([$id]);
+                $pdo->prepare('DELETE FROM announcement_bulletin WHERE post_id = ?')->execute([$id]);
                 $_SESSION['admin_flash'] = 'Announcement deleted.';
             } else {
-                $pdo->prepare('DELETE FROM bulletins WHERE bulletin_id = ?')->execute([$id]);
+                $pdo->prepare('DELETE FROM announcement_bulletin WHERE post_id = ?')->execute([$id]);
                 delete_bulletin_file($row['file_name']);
                 delete_bulletin_file($row['cover_image']);
                 $_SESSION['admin_flash'] = 'Bulletin deleted.';
@@ -121,12 +121,12 @@ if ($c) {
     send_due_announcement_emails($pdo, $selectedId);   // scheduled announcements whose date has arrived
 
     $stmt = $pdo->prepare(
-        'SELECT announcement_id, title, body, category, is_urgent, is_pinned, publish_date, expires_date,
+        "SELECT post_id AS announcement_id, title, body, category, is_urgent, is_pinned, publish_date, expires_date,
                 (publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE())) AS is_active,
                 (publish_date > CURDATE()) AS is_scheduled
-           FROM announcements
-          WHERE church_id = ?
-       ORDER BY is_pinned DESC, is_urgent DESC, publish_date DESC, announcement_id DESC'
+           FROM announcement_bulletin
+          WHERE church_id = ? AND post_type = 'announcement'
+       ORDER BY is_pinned DESC, is_urgent DESC, publish_date DESC, post_id DESC"
     );
     $stmt->execute([$selectedId]);
     foreach ($stmt as $a) {
@@ -135,7 +135,7 @@ if ($c) {
     }
 
     if ($tab === 'bulletins') {
-        $where  = ['church_id = ?'];
+        $where  = ['church_id = ?', "post_type = 'bulletin'"];
         $params = [$selectedId];
         if ($q !== '') {
             $where[]  = '(title LIKE ? OR topic LIKE ?)';
@@ -143,7 +143,7 @@ if ($c) {
             array_push($params, $like, $like);
         }
         if ($month !== '') {
-            $where[]  = 'bulletin_date >= ? AND bulletin_date < DATE_ADD(?, INTERVAL 1 MONTH)';
+            $where[]  = 'publish_date >= ? AND publish_date < DATE_ADD(?, INTERVAL 1 MONTH)';
             array_push($params, $month . '-01', $month . '-01');
         }
         if ($lang !== '') {
@@ -152,15 +152,15 @@ if ($c) {
         }
         $whereSql = implode(' AND ', $where);
 
-        $stmt = $pdo->prepare("SELECT COUNT(*) FROM bulletins WHERE $whereSql");
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM announcement_bulletin WHERE $whereSql");
         $stmt->execute($params);
         $totalBulletins = (int)$stmt->fetchColumn();
         $pages = max(1, (int)ceil($totalBulletins / BULLETINS_PER_PAGE));
         $page  = min($page, $pages);
 
         $stmt = $pdo->prepare(
-            "SELECT bulletin_id, title, topic, language, bulletin_date, file_name, cover_image, content IS NOT NULL AS generated FROM bulletins WHERE $whereSql
-              ORDER BY bulletin_date DESC, bulletin_id DESC LIMIT " . BULLETINS_PER_PAGE . ' OFFSET ' . (($page - 1) * BULLETINS_PER_PAGE)
+            "SELECT post_id AS bulletin_id, title, topic, language, publish_date AS bulletin_date, file_name, cover_image, body IS NOT NULL AS generated FROM announcement_bulletin WHERE $whereSql
+              ORDER BY publish_date DESC, post_id DESC LIMIT " . BULLETINS_PER_PAGE . ' OFFSET ' . (($page - 1) * BULLETINS_PER_PAGE)
         );
         $stmt->execute($params);
         $bulletins = $stmt->fetchAll();
@@ -171,7 +171,7 @@ $photoUrl = $c ? church_photo_url($c['church_photo']) : null;
 // Counts for the two tabs (all of this church's bulletins, whatever the filters).
 $bulletinCount = 0;
 if ($c) {
-    $stmt = $pdo->prepare('SELECT COUNT(*) FROM bulletins WHERE church_id = ?');
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM announcement_bulletin WHERE church_id = ? AND post_type = 'bulletin'");
     $stmt->execute([$selectedId]);
     $bulletinCount = (int)$stmt->fetchColumn();
 }
@@ -231,7 +231,7 @@ include __DIR__ . '/includes/header.php';
                     <span class="dn-eyebrow">Parish news &middot; Notices &amp; bulletins</span>
                     <h1>Announcement &amp; Bulletin</h1>
                     <p>News, notices and weekly bulletins from every parish, all in one place.</p>
-                    <?php if ($c): ?>
+                    <?php if ($c && ($_SESSION['role'] ?? '') !== 'church_admin'): // a church admin always works on their own parish ?>
                         <form method="get" action="announcements.php" class="dn-church" id="church-form">
                             <input type="hidden" name="tab" value="<?= e($tab) ?>">
                             <label for="church">Showing news for</label>

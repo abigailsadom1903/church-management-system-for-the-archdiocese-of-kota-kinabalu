@@ -5,6 +5,7 @@ require __DIR__ . '/includes/login_gate.php';
 require_signed_in('Church Calendar');   // visitors get "please login or register" instead of this page
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/event_helpers.php';
+require __DIR__ . '/includes/event_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -35,14 +36,18 @@ $isPast = $date < $today;
 $oneOff = !$ev['repeat_weekly'];
 $canRegister = $ev['registration_required'] && $oneOff && !$isPast;
 $isFull = $ev['capacity'] !== null && (int)$ev['people'] >= (int)$ev['capacity'];   // capacity counts PEOPLE, not sign-ups
-$canManage = can_manage_church($pdo, (int)$ev['church_id']);
+$acc = ev_access($pdo, $ev);
+$canManage = ev_can($acc, 'event.edit');
+$isOrganizer = $acc['organizer'];
+// Unread messages in this event's chat, shown on whichever chat button this person gets.
+$chatUnread = ev_can($acc, 'chat.read') ? (ev_chat_unread($pdo, [$id], $acc['type'], $acc['id'])[$id] ?? 0) : 0;
+$chatBadge = $chatUnread ? ' <span class="chat-unread" aria-label="' . $chatUnread . ' unread">' . ($chatUnread > 99 ? '99+' : $chatUnread) . '</span>' : '';
 
 $flash = $_SESSION['event_flash'] ?? null;
 unset($_SESSION['event_flash']);
 // Has this public user already registered? (Registrations are made on event-register.php.)
 $myReg = null;
 if (($_SESSION['role'] ?? '') === 'user' && !empty($_SESSION['user_id'])) {
-    ev_reg_ensure($pdo);
     $r = $pdo->prepare('SELECT name, email, phone, people, details, pass_code, created_at FROM event_registrations WHERE event_id = ? AND user_id = ?');
     $r->execute([$id, (int)$_SESSION['user_id']]);
     $myReg = $r->fetch() ?: null;
@@ -91,7 +96,16 @@ include __DIR__ . '/includes/header.php';
             <?php if ($canManage): ?>
                 <div class="event-admin">
                     <a class="btn-new" href="event-form.php?id=<?= $id ?>"><?= ev_icon('pencil', 14) ?> Edit event</a>
-                    <?php if ($ev['registration_required'] && $oneOff): ?><a class="btn-new" href="event-participants.php?id=<?= $id ?>"><?= ev_icon('users', 14) ?> Participants (<?= (int)$ev['regs'] ?>)</a><?php endif; ?>
+                    <?php if ($ev['registration_required'] && $oneOff): ?><a class="btn-new" href="event-participants.php?id=<?= $id ?>"><?= ev_icon('users', 14) ?> Participants (<?= (int)$ev['regs'] ?>)</a>
+                        <a class="btn-new" href="event-organizers.php?id=<?= $id ?>"><?= ev_icon('user', 14) ?> Organizers</a>
+                        <a class="btn-new" href="event-chat.php?id=<?= $id ?>"><?= ev_icon('mail', 14) ?> Community chat<?= $chatBadge ?></a><?php endif; ?>
+                </div>
+            <?php elseif ($isOrganizer): ?>
+                <div class="event-admin org-tools">
+                    <p class="org-tools-label"><span class="org-badge is-org">Organizer</span> You help run this event.</p>
+                    <a class="btn-new" href="event-participants.php?id=<?= $id ?>"><?= ev_icon('users', 14) ?> Participants (<?= (int)$ev['regs'] ?>)</a>
+                    <a class="btn-new" href="event-participants.php?id=<?= $id ?>#scan"><?= ev_icon('scan', 14) ?> Check-in</a>
+                    <a class="btn-new" href="event-chat.php?id=<?= $id ?>"><?= ev_icon('mail', 14) ?> Moderate chat<?= $chatBadge ?></a>
                 </div>
             <?php endif; ?>
         </div>
@@ -99,7 +113,7 @@ include __DIR__ . '/includes/header.php';
 
     <?php if ($ev['registration_required'] && $oneOff): ?>
         <section class="event-register" id="register">
-            <div class="er-head">
+            <div class="evr-head">
                 <h2>Register</h2>
                 <p class="event-count"><?= ev_icon('users', 14) ?> <?= people_label((int)$ev['people']) ?> registered<?= $left !== null ? ' &middot; ' . ($left > 0 ? "$left " . ($left === 1 ? 'place' : 'places') . ' left' : '<strong>full</strong>') : '' ?></p>
             </div>
@@ -110,6 +124,7 @@ include __DIR__ . '/includes/header.php';
                     <p>You are registered<?= (int)$myReg['people'] > 1 ? ' (' . people_label((int)$myReg['people']) . ')' : '' ?>.</p>
                     <?php if ($myReg['pass_code']): ?><a class="er-btn" href="event-pass.php?code=<?= e($myReg['pass_code']) ?>"><?= ev_icon('ticket', 14) ?> My pass</a>
                     <?php else: ?><a class="er-btn" href="my-events.php">View my registrations <?= ev_icon('arrow', 14) ?></a><?php endif; ?>
+                    <?php if (!$isOrganizer): ?><a class="er-btn" href="event-chat.php?id=<?= $id ?>"><?= ev_icon('mail', 14) ?> Community chat<?= $chatBadge ?></a><?php endif; ?>
                 </div>
                 <details class="st-details er-details">
                     <summary><span class="st-details-ico"><?= ev_icon('file', 16) ?></span>View what you submitted<span class="st-details-chev"><?= ev_icon('down', 16) ?></span></summary>

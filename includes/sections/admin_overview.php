@@ -31,12 +31,12 @@ function render_admin_overview(PDO $pdo): void
                         COALESCE(SUM(CASE WHEN created_at >= DATE_FORMAT(CURDATE() - INTERVAL 1 MONTH, '%Y-%m-01')
                                            AND created_at <  DATE_FORMAT(CURDATE(), '%Y-%m-01') THEN amount END), 0) last_month,
                         COALESCE(SUM(status = 'pending'), 0) pending
-                   FROM donations WHERE status IN ('approved', 'pending')" . $scope());
+                   FROM financial_records WHERE record_type = 'donation' AND status IN ('approved', 'pending')" . $scope());
     $events = $one("SELECT COUNT(*) n, COALESCE(SUM(category = 'mass'), 0) masses,
                            COALESCE(SUM(event_date < CURDATE() + INTERVAL 7 DAY), 0) this_week
                       FROM events WHERE event_date >= CURDATE()" . $scope());
-    $ann = $one("SELECT COUNT(*) n, COALESCE(SUM(is_pinned = 1), 0) pinned FROM announcements
-                  WHERE publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE())" . $scope());
+    $ann = $one("SELECT COUNT(*) n, COALESCE(SUM(is_pinned = 1), 0) pinned FROM announcement_bulletin
+                  WHERE post_type = 'announcement' AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE())" . $scope());
     $sac = $one("SELECT COUNT(*) n, COALESCE(SUM(status = 'submitted'), 0) pending FROM sacrament_applications WHERE status <> 'draft' AND sacrament <> 'confession'" . $scope());
     $cat = $one("SELECT (SELECT COUNT(*) FROM catechesis_programs WHERE 1" . $scope() . ") n,
                         (SELECT COUNT(*) FROM catechesis_enrolments WHERE status = 'active'" . $scope() . ") enrolled");
@@ -62,7 +62,7 @@ function render_admin_overview(PDO $pdo): void
             null, number_format((int)($users['n'] ?? 0)) . ((int)($users['n'] ?? 0) === 1 ? ' registered parishioner' : ' registered parishioners'), []];
     } else {
         // A Church Admin has no "Churches" card; their latest weekly collection takes its place.
-        $wc = $one("SELECT week_date, amount FROM weekly_collections WHERE church_id = $churchId ORDER BY week_date DESC LIMIT 1");
+        $wc = $one("SELECT week_date, amount FROM financial_records WHERE record_type = 'collection' AND church_id = $churchId ORDER BY week_date DESC LIMIT 1");
         $cards[] = ['Weekly Collection', $wc ? 'RM ' . number_format((float)$wc['amount'], 2) : '—', 'chart', 'indigo', 'collection-manage.php',
             null, $wc ? 'Week of ' . date('j M Y', strtotime($wc['week_date'])) : 'No weeks recorded yet', []];
     }

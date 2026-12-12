@@ -10,8 +10,8 @@ function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES,
 
 $id = (int)($_GET['id'] ?? 0);
 $stmt = $pdo->prepare(
-    'SELECT d.*, c.church_name, c.church_email, c.church_contact_details
-       FROM donations d JOIN church_info c ON c.church_info_id = d.church_id WHERE d.donation_id = ?'
+    "SELECT d.*, d.record_id AS donation_id, d.payment_method AS method, c.church_name, c.church_email, c.church_contact_details
+       FROM financial_records d JOIN church_info c ON c.church_info_id = d.church_id WHERE d.record_id = ? AND d.record_type = 'donation'"
 );
 $stmt->execute([$id]);
 $d = $stmt->fetch();

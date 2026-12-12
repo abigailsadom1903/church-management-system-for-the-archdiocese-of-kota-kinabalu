@@ -42,9 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($_POST['terms'])) $errors['terms'] = 'You must agree to the Terms of Service and Privacy Policy.';
 
     if (!$errors) {
-        // Someone may have registered this email (or this Google account) since they started.
-        $stmt = $pdo->prepare('SELECT 1 FROM user WHERE user_email = ? OR google_sub = ?');
-        $stmt->execute([$pending['email'], $pending['sub']]);
+        // Someone may have registered this email since they started.
+        $stmt = $pdo->prepare('SELECT 1 FROM user WHERE user_email = ?');
+        $stmt->execute([$pending['email']]);
         if ($stmt->fetch()) {
             unset($_SESSION['google_pending']);
             $_SESSION['login_error'] = 'An account with this email already exists. Please sign in.';
@@ -54,8 +54,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // No password of their own yet: a random one nobody knows. They sign in with Google,
         // or set a password any time with "Forgot password".
-        $pdo->prepare('INSERT INTO user (church_id, user_name, user_email, user_password, google_sub, user_phone, user_verified) VALUES (?, ?, ?, ?, ?, ?, 1)')
-            ->execute([(int)$old['parish'], $old['name'], $pending['email'], password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT), $pending['sub'], $old['phone']]);
+        $pdo->prepare('INSERT INTO user (church_id, user_name, user_email, user_password, user_phone, user_verified) VALUES (?, ?, ?, ?, ?, 1)')
+            ->execute([(int)$old['parish'], $old['name'], $pending['email'], password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT), $old['phone']]);
 
         $newUserId = (int)$pdo->lastInsertId();
         send_google_welcome_email($pending['email'], $old['name']);   // Google has already verified the address

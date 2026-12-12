@@ -5,19 +5,16 @@
 // confession-manage.php).
 
 require_once __DIR__ . '/mailer.php';
+require_once __DIR__ . '/one_time_code.php';
 
 // ---- Email verification by a one-time code ------------------------------------------------------------
 // The email carries a 6-digit code (no link, so it works whatever address the site runs on); the parishioner
-// types it on verify-email.php. Only a SHA-256 of the user id and code is stored. A code works for
-// VERIFY_CODE_MINUTES and VERIFY_CODE_TRIES wrong guesses; asking for a new one replaces it.
+// types it on verify-email.php. Only a SHA-256 of the code is stored, in user.verify_token_hash together with its
+// expiry and wrong tries (see one_time_code.php). A code works for VERIFY_CODE_MINUTES and VERIFY_CODE_TRIES wrong
+// guesses; asking for a new one replaces it.
 
 const VERIFY_CODE_MINUTES = 15;
 const VERIFY_CODE_TRIES = 5;
-
-function verify_code_hash(int $userId, string $code): string
-{
-    return hash('sha256', $userId . ':' . $code);
-}
 
 /**
  * Emails a new verification code. $welcome: the first email after registering (it also says welcome);
@@ -25,9 +22,9 @@ function verify_code_hash(int $userId, string $code): string
  */
 function send_verification_code(PDO $pdo, int $userId, string $email, string $name, bool $welcome = false): bool
 {
-    $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $pdo->prepare('UPDATE user SET verify_token_hash = ?, verify_expires = ?, verify_attempts = 0, updated_at = updated_at WHERE user_id = ?')
-        ->execute([verify_code_hash($userId, $code), date('Y-m-d H:i:s', time() + VERIFY_CODE_MINUTES * 60), $userId]);
+    $code = otc_new_code();
+    $pdo->prepare('UPDATE user SET verify_token_hash = ?, updated_at = updated_at WHERE user_id = ?')
+        ->execute([otc_pack(OTC_VERIFY, time() + VERIFY_CODE_MINUTES * 60, 0, otc_hash(OTC_VERIFY, 'user', $userId, $code)), $userId]);
 
     $subject = $code . ' is your verification code - Archdiocese of Kota Kinabalu';
     $intro = $welcome
@@ -62,19 +59,22 @@ function send_google_welcome_email(string $email, string $name): bool
  */
 function verify_email_code(PDO $pdo, int $userId, string $code): string
 {
-    $stmt = $pdo->prepare('SELECT verify_token_hash, verify_expires, verify_attempts FROM user WHERE user_id = ?');
+    $stmt = $pdo->prepare('SELECT verify_token_hash FROM user WHERE user_id = ?');
     $stmt->execute([$userId]);
-    $row = $stmt->fetch();
-    if (!$row || !$row['verify_token_hash'] || !$row['verify_expires']) return 'none';
-    if ((int)$row['verify_attempts'] >= VERIFY_CODE_TRIES) return 'locked';
-    if (strtotime($row['verify_expires']) < time()) return 'expired';
+    $stored = $stmt->fetchColumn();
+    $p = otc_unpack($stored ?: null);
+    if (!$p || $p['purpose'] !== OTC_VERIFY) return 'none';
+    if ($p['tries'] >= VERIFY_CODE_TRIES) return 'locked';
+    if ($p['expires'] < time()) return 'expired';
 
-    if (preg_match('/^\d{6}$/', $code) && hash_equals($row['verify_token_hash'], verify_code_hash($userId, $code))) {
-        $pdo->prepare('UPDATE user SET user_verified = 1, verify_token_hash = NULL, verify_expires = NULL, verify_attempts = 0 WHERE user_id = ?')->execute([$userId]);
+    if (otc_matches($p, 'user', $userId, $code)) {
+        $pdo->prepare('UPDATE user SET user_verified = 1, verify_token_hash = NULL WHERE user_id = ?')->execute([$userId]);
         return 'ok';
     }
-    $pdo->prepare('UPDATE user SET verify_attempts = verify_attempts + 1, updated_at = updated_at WHERE user_id = ?')->execute([$userId]);
-    return (int)$row['verify_attempts'] + 1 >= VERIFY_CODE_TRIES ? 'locked' : 'wrong';
+    // Only counted if the code was not replaced meanwhile.
+    $pdo->prepare('UPDATE user SET verify_token_hash = ?, updated_at = updated_at WHERE user_id = ? AND verify_token_hash = ?')
+        ->execute([otc_with_try($p), $userId, $stored]);
+    return $p['tries'] + 1 >= VERIFY_CODE_TRIES ? 'locked' : 'wrong';
 }
 
 /** church_name and church_email of a church (who a parish email comes from). */

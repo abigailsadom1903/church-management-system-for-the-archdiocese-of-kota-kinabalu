@@ -6,6 +6,7 @@ require_signed_in('Catechesis Lessons');
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/sacrament_helpers.php';
 require __DIR__ . '/includes/catechesis_helpers.php';
+require __DIR__ . '/includes/catechesis_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -26,7 +27,9 @@ if ($program && $role === 'user') {
     $stmt = $pdo->prepare("SELECT * FROM catechesis_enrolments WHERE program_id = ? AND user_id = ? AND status IN ('active', 'completed')");
     $stmt->execute([$programId, (int)$_SESSION['user_id']]);
     $enrolment = $stmt->fetch() ?: null;
-} elseif ($program && can_manage_church($pdo, (int)$program['church_id'])) {
+}
+// The church's admins and the program's assigned teachers open it as a preview (drafts shown, nothing marked done).
+if ($program && !$enrolment && cat_can(cat_access($pdo, $program), 'lessons.view')) {
     $preview = true;
 }
 if (!$enrolment && !$preview) {

@@ -11,7 +11,6 @@ function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES,
 if (empty($_SESSION['csrf'])) {
     $_SESSION['csrf'] = bin2hex(random_bytes(32));
 }
-ev_reg_ensure($pdo);
 $isUser = ($_SESSION['role'] ?? '') === 'user';   // only public users have "my registrations"
 
 $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);

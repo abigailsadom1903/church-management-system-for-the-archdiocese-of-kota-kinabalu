@@ -153,7 +153,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$isSuper) {
             $errors['form'] = 'Only the Super Admin can delete churches.';
         } else {
-            $stmt = $pdo->prepare('SELECT church_photo, (SELECT COUNT(*) FROM donations WHERE church_id = church_info_id) AS donations FROM church_info WHERE church_info_id = ?');
+            $stmt = $pdo->prepare('SELECT church_photo, (SELECT COUNT(*) FROM financial_records WHERE church_id = church_info_id) AS donations FROM church_info WHERE church_info_id = ?');
             $stmt->execute([$id]);
             $row = $stmt->fetch();
             if ($row && (int)$row['donations'] > 0) {
@@ -305,6 +305,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt = $pdo->prepare('SELECT * FROM church_info WHERE church_info_id = ?');
         $stmt->execute([$id]);
         $current = $stmt->fetch();
+        if ($current) $current = church_with_history_parts($current);
         $back = 'church-information.php?church=' . $id;
 
         if (!$current) {
@@ -316,6 +317,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 delete_uploaded_photo($current['church_photo']);
                 $pdo->prepare('UPDATE church_info SET church_photo = NULL WHERE church_info_id = ?')->execute([$id]);
                 go($back, 'Photo removed.');
+            } elseif ($key === 'history' || $key === 'history_source') {   // one column holds both: keep the other part
+                $pdo->prepare('UPDATE church_info SET church_history = ? WHERE church_info_id = ?')->execute([
+                    $key === 'history' ? church_history_store('', $current['church_history_source']) : church_history_store($current['church_history'], ''), $id]);
+                go($back, 'Information removed.');
             } elseif (isset(FIELD_MAP[$key])) {
                 $pdo->prepare('UPDATE church_info SET ' . FIELD_MAP[$key] . ' = NULL WHERE church_info_id = ?')->execute([$id]);
                 go($back, 'Information removed.');
@@ -342,7 +347,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $v = html_entity_decode(trim($v), ENT_QUOTES | ENT_HTML5, 'UTF-8');
                     $posted[$field] = $v;
                 }
-                $max = ['phone' => 50, 'address' => 255, 'hours' => 255, 'email' => 100, 'website' => 150, 'facebook' => 150, 'whatsapp' => 255, 'history' => 4000, 'history_source' => 255, 'tour' => 1000][$field];
+                $max = ['phone' => 255, 'address' => 255, 'hours' => 1000, 'email' => 100, 'website' => 255, 'facebook' => 255, 'whatsapp' => 50, 'history' => 4000, 'history_source' => 255, 'tour' => 1000][$field];
                 if (mb_strlen($v) > $max) {
                     $errors[$field] = "Please keep this under $max characters.";
                 } elseif ($v !== '' && $field === 'email' && !filter_var($v, FILTER_VALIDATE_EMAIL)) {
@@ -355,7 +360,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $errors[$field] = 'Paste the WhatsApp invite link, e.g. https://chat.whatsapp.com/AbC123...';
                 } elseif ($v !== '' && $field === 'tour' && !virtual_tour_url($v)) {
                     $errors[$field] = 'Paste the code from Google Maps: open the 360° view, then Share > Embed a map > Copy HTML.';
-                } elseif ($v !== '' && $field === 'tour' && !empty($current['church_location_verified'])
+                } elseif ($v !== '' && $field === 'tour' && $current['church_lat'] !== null
                           && ($tp = virtual_tour_point($v))
                           && ($far = distance_m($tp[0], $tp[1], (float)$current['church_lat'], (float)$current['church_lng'])) > 300) {
                     // Make sure the 360° view is really at this church, not a different place.
@@ -404,6 +409,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($newPhoto) {
                     $clean['church_photo'] = $newPhoto;
                 }
+                if (array_key_exists('church_history', $clean) || array_key_exists('church_history_source', $clean)) {
+                    $clean['church_history'] = church_history_store(
+                        array_key_exists('church_history', $clean) ? $clean['church_history'] : $current['church_history'],
+                        array_key_exists('church_history_source', $clean) ? $clean['church_history_source'] : $current['church_history_source']);
+                    unset($clean['church_history_source']);
+                }
                 if ($clean) {
                     $set = implode(', ', array_map(fn($c) => "$c = ?", array_keys($clean)));
                     $pdo->prepare("UPDATE church_info SET $set WHERE church_info_id = ?")->execute([...array_values($clean), $id]);
@@ -418,7 +429,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // ---- Which church to show ----------------------------------------------------------------
-$churches = $pdo->query('SELECT * FROM church_info ORDER BY church_name')->fetchAll();
+$churches = array_map('church_with_history_parts', $pdo->query('SELECT * FROM church_info ORDER BY church_name')->fetchAll());
 $byId = array_column($churches, null, 'church_info_id');
 
 // A Church Admin always sees their own church. Everyone else first sees every church grouped by area,
@@ -483,8 +494,8 @@ include __DIR__ . '/includes/header.php';
                 <p>Choose a church to see its priests, contact details, office hours and location.</p>
             </div>
             <div class="cd-stats">
-                <div><b><?= count($churches) ?></b><span>Churches</span></div>
-                <div><b><?= count($areaGroups) ?></b><span>Regions</span></div>
+                <div class="is-church"><span class="cd-stat-ico" aria-hidden="true"><?= icon('church', 20) ?></span><b data-count="<?= count($churches) ?>"><?= count($churches) ?></b><span>Churches</span></div>
+                <div class="is-region"><span class="cd-stat-ico" aria-hidden="true"><?= icon('map', 20) ?></span><b data-count="<?= count($areaGroups) ?>"><?= count($areaGroups) ?></b><span>Regions</span></div>
             </div>
         </div>
         <div class="cd-tools">
@@ -756,7 +767,7 @@ include __DIR__ . '/includes/header.php';
         $tourUrl = virtual_tour_url($tourRaw);
         // Street View only where the church's map point has been checked to be at the church; otherwise Google Maps
         // is asked for the church by name, which opens the church itself (with its photos and 360° views).
-        $locOk = !empty($c['church_location_verified']) && $c['church_lat'] !== null && $c['church_lng'] !== null;
+        $locOk = $c['church_lat'] !== null && $c['church_lng'] !== null;
         $svUrl = $locOk ? street_view_url((float)$c['church_lat'], (float)$c['church_lng']) : null;
         $placeUrl = 'https://www.google.com/maps/search/?api=1&query=' . rawurlencode($mapQuery);
         ?>
@@ -847,7 +858,7 @@ include __DIR__ . '/includes/header.php';
                     'field' => 'whatsapp', 'label' => 'WhatsApp Community', 'has' => $whatsapp !== null, 'editing' => isset($errors['whatsapp']), 'error' => $errors['whatsapp'] ?? '',
                     'icon' => '<span class="row-ico is-wa">' . icon('whatsapp', 18) . '</span>',
                     'view' => '<a class="btn-wa" href="' . e((string)$whatsapp) . '" target="_blank" rel="noopener">' . icon('whatsapp', 16) . ' Join our WhatsApp Community</a>',
-                    'input' => '<input type="url" name="whatsapp" maxlength="255" placeholder="https://chat.whatsapp.com/..." value="' . e($waRaw) . '">',
+                    'input' => '<input type="url" name="whatsapp" maxlength="50" placeholder="https://chat.whatsapp.com/..." value="' . e($waRaw) . '">',
                 ]);
                 ?>
             </ul>
@@ -982,7 +993,7 @@ include __DIR__ . '/includes/header.php';
                 $mapHtml = '<div class="info-map"><iframe title="Map of ' . e($c['church_name']) . '" loading="lazy" allowfullscreen src="https://www.google.com/maps?q='
                          . e(rawurlencode($mapQuery)) . '&amp;z=16&amp;output=embed"></iframe></div>';
                 // (Google's map already has its own "Open in Maps" box, so ours goes straight to turn-by-turn directions.)
-                $destination = !empty($c['church_location_verified']) ? $c['church_lat'] . ',' . $c['church_lng'] : $mapQuery;   // the checked map point when there is one
+                $destination = $c['church_lat'] !== null ? $c['church_lat'] . ',' . $c['church_lng'] : $mapQuery;   // the map point when there is one
                 $mapLink = '<a class="btn-directions" href="https://www.google.com/maps/dir/?api=1&amp;destination=' . e(rawurlencode($destination)) . '" target="_blank" rel="noopener">'
                          . '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 19-9-9 19-2-8-8-2z"/></svg>'
                          . 'Get directions</a>';
@@ -1060,6 +1071,18 @@ include __DIR__ . '/includes/header.php';
 <?php endif; ?>
 <?php endif; /* list or detail */ ?>
 </main>
+<script>
+// The directory counters count up once when the page opens (skipped for people who prefer less motion).
+(function () {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    document.querySelectorAll('.cd-stats b[data-count]').forEach(function (b) {
+        var end = +b.dataset.count, t0 = null;
+        if (!end) return;
+        function step(t) { t0 = t0 || t; var k = Math.min(1, (t - t0) / 900); b.textContent = Math.round(end * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); }
+        b.textContent = '0'; requestAnimationFrame(step);
+    });
+})();
+</script>
 <script>
 (function () {
     var form = document.getElementById('admin-form');

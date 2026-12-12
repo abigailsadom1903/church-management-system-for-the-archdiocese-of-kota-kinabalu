@@ -49,45 +49,133 @@ function cat_progress(int $attendance, int $total, string $status = 'active'): i
 }
 
 // ---- Attendance by date ------------------------------------------------------------------------------
-// Each lesson date is marked present or absent (catechesis_attendance). The enrolment's `attendance` number,
-// which progress is worked out from, is kept equal to: lessons counted before dates were kept + the "present" dates.
+// Each lesson date is marked present, absent or excused: a row of catechesis_attendance_records with record_type
+// 'attendance' (one per person per date). Every change also adds a 'history' row (old -> new status, who, how).
+// The enrolment's `attendance` number, which progress is worked out from, moves by the change in "present" dates,
+// so lessons counted before dates were kept stay in it. cat_undated() works out how many of those there are.
 
-/** The dated marks of these enrolments, newest first: [enrolment_id => [['session_date' => 'Y-m-d', 'status' => 'present'|'absent'], ...]] */
-function cat_attendance_rows(PDO $pdo, array $enrolmentIds): array
+/**
+ * The dated marks of these enrolments, newest first: [enrolment_id => [['session_date' =>, 'status' =>, 'person' =>], ...]]
+ * $person: 0 = the enrolled student (default), 1 = the partner in a couple, null = both.
+ */
+function cat_attendance_rows(PDO $pdo, array $enrolmentIds, ?int $person = 0): array
 {
     $ids = array_values(array_unique(array_map('intval', $enrolmentIds)));
     if (!$ids) return [];
     try {
-        $stmt = $pdo->prepare('SELECT enrolment_id, session_date, status FROM catechesis_attendance WHERE enrolment_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY session_date DESC');
+        $stmt = $pdo->prepare("SELECT enrolment_id, session_date, status, person FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ')'
+            . ($person === null ? '' : ' AND person = ' . (int)$person) . ' ORDER BY session_date DESC, person');
         $stmt->execute($ids);
     } catch (PDOException $ex) {
-        return [];   // table not created yet (database/catechesis_attendance.sql)
+        return [];
     }
     $out = [];
-    foreach ($stmt as $r) $out[(int)$r['enrolment_id']][] = ['session_date' => $r['session_date'], 'status' => $r['status']];
+    foreach ($stmt as $r) $out[(int)$r['enrolment_id']][] = ['session_date' => $r['session_date'], 'status' => $r['status'], 'person' => (int)$r['person']];
     return $out;
 }
 
-/** [present, absent] counts of one enrolment's dated marks. */
+/** [present, absent, excused] counts of one enrolment's dated marks. */
 function cat_attendance_counts(array $rows): array
 {
-    $present = count(array_filter($rows, fn($r) => $r['status'] === 'present'));
-    return [$present, count($rows) - $present];
+    $n = ['present' => 0, 'absent' => 0, 'excused' => 0];
+    foreach ($rows as $r) if (isset($n[$r['status']])) $n[$r['status']]++;
+    return [$n['present'], $n['absent'], $n['excused']];
 }
 
-/** Marks one lesson date present or absent ($status), or takes the mark off again ($status = 'remove'), and updates the count. */
-function cat_attendance_mark(PDO $pdo, int $enrolmentId, string $date, string $status, int $adminId): void
+/** The mark of one person on one date (null = not marked). */
+function cat_attendance_status(PDO $pdo, int $enrolmentId, string $date, int $person = 0): ?string
 {
-    if ($status === 'remove') {
-        $pdo->prepare('DELETE FROM catechesis_attendance WHERE enrolment_id = ? AND session_date = ?')->execute([$enrolmentId, $date]);
-    } else {
-        $pdo->prepare('INSERT INTO catechesis_attendance (enrolment_id, session_date, status, marked_by) VALUES (?, ?, ?, ?)
-                       ON DUPLICATE KEY UPDATE status = VALUES(status), marked_by = VALUES(marked_by)')
-            ->execute([$enrolmentId, $date, $status === 'present' ? 'present' : 'absent', $adminId]);
+    $st = $pdo->prepare("SELECT status FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id = ? AND session_date = ? AND person = ? ORDER BY record_id DESC LIMIT 1");
+    $st->execute([$enrolmentId, $date, $person]);
+    return $st->fetchColumn() ?: null;
+}
+
+/** Lessons this enrolment has been present at, from the dated marks (a couple only counts a date when BOTH were present). */
+function cat_dated_present(PDO $pdo, int $enrolmentId, bool $couple): int
+{
+    $st = $pdo->prepare($couple
+        ? "SELECT COUNT(*) FROM (SELECT session_date FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id = ? AND status = 'present' GROUP BY session_date HAVING COUNT(DISTINCT person) = 2) both_there"
+        : "SELECT COUNT(*) FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id = ? AND status = 'present' AND person = 0");
+    $st->execute([$enrolmentId]);
+    return (int)$st->fetchColumn();
+}
+
+/** Lessons counted before dates were kept: the part of `attendance` that has no dated mark behind it. */
+function cat_undated(array $enrolment, int $datedPresent): int
+{
+    return max(0, (int)($enrolment['attendance'] ?? 0) - $datedPresent);
+}
+
+/**
+ * Marks one lesson date present / absent / excused ($status), or takes the mark off again ($status = 'remove'),
+ * writes the change to the history and updates the enrolment's lesson count.
+ * $person: 0 = the student, 1 = the partner (Pre-Marriage couples). Returns the previous status (null = not marked).
+ * Callers must already have checked that the actor may mark this enrolment.
+ */
+function cat_attendance_mark(PDO $pdo, int $enrolmentId, string $date, string $status, int $actorId, string $actorType = 'admin', string $method = 'manual', int $person = 0): ?string
+{
+    if (!in_array($status, ['present', 'absent', 'excused', 'remove'], true)) throw new InvalidArgumentException('Unknown attendance status');
+    $person = $person === 1 ? 1 : 0;
+    $actorType = $actorType === 'user' ? 'user' : 'admin';
+    $st = $pdo->prepare('SELECT p.attendance_mode FROM catechesis_enrolments en JOIN catechesis_programs p ON p.program_id = en.program_id WHERE en.enrolment_id = ?');
+    $st->execute([$enrolmentId]);
+    $couple = $st->fetchColumn() === 'couple';
+
+    $ownTx = !$pdo->inTransaction();
+    if ($ownTx) $pdo->beginTransaction();
+    try {
+        // Lock the enrolment, so two marks at the same moment cannot both be written for one date.
+        $pdo->prepare('SELECT attendance FROM catechesis_enrolments WHERE enrolment_id = ? FOR UPDATE')->execute([$enrolmentId]);
+        $was = cat_attendance_status($pdo, $enrolmentId, $date, $person);
+        $new = $status === 'remove' ? null : $status;
+        if ($was === $new) {   // nothing changes: no write, no history line
+            if ($ownTx) $pdo->commit();
+            return $was;
+        }
+        $before = cat_dated_present($pdo, $enrolmentId, $couple);
+
+        if ($new === null) {
+            $pdo->prepare("DELETE FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id = ? AND session_date = ? AND person = ?")->execute([$enrolmentId, $date, $person]);
+        } elseif ($was === null) {
+            $pdo->prepare("INSERT INTO catechesis_attendance_records (record_type, enrolment_id, session_date, person, status, method, actor_type, actor_id) VALUES ('attendance', ?, ?, ?, ?, ?, ?, ?)")
+                ->execute([$enrolmentId, $date, $person, $new, $method, $actorType, $actorId]);
+        } else {
+            $pdo->prepare("UPDATE catechesis_attendance_records SET status = ?, method = ?, actor_type = ?, actor_id = ? WHERE record_type = 'attendance' AND enrolment_id = ? AND session_date = ? AND person = ?")
+                ->execute([$new, $method, $actorType, $actorId, $enrolmentId, $date, $person]);
+        }
+        $pdo->prepare("INSERT INTO catechesis_attendance_records (record_type, enrolment_id, session_date, person, old_status, new_status, method, actor_type, actor_id) VALUES ('history', ?, ?, ?, ?, ?, ?, ?, ?)")
+            ->execute([$enrolmentId, $date, $person, $was, $new, $method, $actorType, $actorId]);
+
+        // Lessons attended moves by the change in present dates (older, undated lessons stay counted).
+        $delta = cat_dated_present($pdo, $enrolmentId, $couple) - $before;
+        if ($delta) {
+            $pdo->prepare('UPDATE catechesis_enrolments SET attendance = GREATEST(0, attendance + ?), attendance_updated = NOW() WHERE enrolment_id = ?')->execute([$delta, $enrolmentId]);
+        }
+        if ($ownTx) $pdo->commit();
+    } catch (Throwable $ex) {
+        if ($ownTx && $pdo->inTransaction()) $pdo->rollBack();
+        throw $ex;
     }
-    $pdo->prepare("UPDATE catechesis_enrolments
-                      SET attendance = attendance_undated + (SELECT COUNT(*) FROM catechesis_attendance WHERE enrolment_id = ? AND status = 'present')
-                    WHERE enrolment_id = ?")->execute([$enrolmentId, $enrolmentId]);
+    return $was;
+}
+
+/** The partner's name of a couples enrolment (kept in its details as "partner_name"), or ''. */
+function cat_partner_name(array $enrolment): string
+{
+    $d = json_decode((string)($enrolment['details'] ?? ''), true);
+    return is_array($d) ? trim((string)($d['partner_name'] ?? '')) : '';
+}
+
+/** Saves the partner's name into the enrolment's details ('' removes it). */
+function cat_set_partner_name(PDO $pdo, int $enrolmentId, string $name): void
+{
+    $st = $pdo->prepare('SELECT details FROM catechesis_enrolments WHERE enrolment_id = ?');
+    $st->execute([$enrolmentId]);
+    $d = json_decode((string)$st->fetchColumn(), true);
+    if (!is_array($d)) $d = [];
+    $name = mb_substr(trim($name), 0, 100);
+    if ($name === '') unset($d['partner_name']); else $d['partner_name'] = $name;
+    $pdo->prepare('UPDATE catechesis_enrolments SET details = ? WHERE enrolment_id = ?')->execute([json_encode($d, JSON_UNESCAPED_UNICODE), $enrolmentId]);
 }
 
 /** The list of dated marks, as shown to the admin (with a remove button when $removeForm is given) and to the parishioner. */
@@ -97,10 +185,10 @@ function cat_attendance_list(array $rows, int $undated, ?callable $removeForm = 
     $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
     $out = '<ul class="cat-att-list">';
     foreach ($rows as $r) {
-        $present = $r['status'] === 'present';
-        $out .= '<li class="' . ($present ? 'is-present' : 'is-absent') . '">'
+        $st = in_array($r['status'], ['present', 'absent', 'excused'], true) ? $r['status'] : 'absent';
+        $out .= '<li class="is-' . $st . '">'
               . '<span class="cat-att-date">' . $h(date('D, j M Y', strtotime($r['session_date']))) . '</span>'
-              . '<span class="cat-att-mark">' . ($present ? 'Present' : 'Absent') . '</span>'
+              . '<span class="cat-att-mark">' . ucfirst($st) . '</span>'
               . ($removeForm ? $removeForm($r['session_date']) : '')
               . '</li>';
     }
@@ -135,7 +223,7 @@ function cat_lessons(PDO $pdo, int $programId, bool $all = false): array
         $stmt->execute([$programId]);
         return $stmt->fetchAll();
     } catch (PDOException $ex) {
-        return [];   // database/catechesis_lessons.sql not run yet
+        return [];
     }
 }
 

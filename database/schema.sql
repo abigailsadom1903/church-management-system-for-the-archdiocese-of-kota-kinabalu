@@ -1,143 +1,644 @@
 -- =====================================================================
 -- Web-Based Church Management System - Archdiocese of Kota Kinabalu
--- Database Schema (Module 1 & 2: User Management, Church Information)
+-- Database Schema: the 25 tables of the data dictionary (Chapter 4.7, Tables 4.11 - 4.35)
 -- =====================================================================
 --
--- Import this in phpMyAdmin, or run:  mysql -u root -p < schema.sql
+-- Fresh install: import this in phpMyAdmin, or run   mysql -u root < database/schema.sql
+-- Existing database from before this layout: run database/migrate_to_dictionary.sql instead (it keeps the data).
+-- Optional real parish data afterwards: church_details.sql, church_history.sql, church_coordinates.sql,
+-- mass_times.sql, demo_user.sql and the seed_*.php scripts in this folder.
 --
--- NOTE ON TABLE ORDER:
--- `admin` and `church_info` reference each other (admin.church_id ->
--- church_info, church_info.admin_id -> admin). MySQL can't create two
--- tables that each depend on the other in one CREATE TABLE statement,
--- so we create `admin` first WITHOUT the church_id foreign key, create
--- `church_info` with its foreign key to `admin`, then ALTER `admin`
--- afterwards to add the missing foreign key back in.
+--   admin                           Table 4.11      catechesis_teachers            Table 4.29
+--   user                            Table 4.12      catechesis_lessons             Table 4.30
+--   church_info                     Table 4.13      catechesis_lesson_progress     Table 4.31
+--   announcement_bulletin           Table 4.14      event_organizers               Table 4.32
+--   catechesis_programs             Table 4.15      event_chat_messages            Table 4.33
+--   catechesis_enrolments           Table 4.16      priest_assignments             Table 4.34
+--   catechesis_attendance_records   Table 4.17      priest_leave                   Table 4.35
+--   church_priests                  Table 4.18
+--   financial_records               Table 4.19
+--   confession_slot                 Table 4.20
+--   events                          Table 4.21
+--   event_registrations             Table 4.22
+--   newsletter_subscribers          Table 4.23
+--   pastoral_requests               Table 4.24
+--   pastoral_services               Table 4.25
+--   sacrament_applications          Table 4.26
+--   sacrament_schedules             Table 4.27
+--   church_gallery                  Table 4.28
+--
+-- Not stored in tables: the "About Us" text and Home page figures are a JSON file (uploads/site/site-data.json),
+-- unread chat messages are remembered in the browser, and one-time email codes live in user.verify_token_hash /
+-- admin.invite_token_hash (see includes/one_time_code.php).
+--
+-- NOTE ON TABLE ORDER: `admin` and `church_info` reference each other, so `admin` is created first without its
+-- church_id foreign key, then `church_info`, then the key is added to `admin`.
 -- =====================================================================
 
 CREATE DATABASE IF NOT EXISTS church_management_system;
 USE church_management_system;
 
 -- ---------------------------------------------------------------------
--- Table: admin
--- Covers both Super Admin (church_id NULL) and Church Admin
--- (church_id = the one church they manage).
+-- Table 4.11: admin (Super Admin: church_id NULL; Church Admin: the one church they manage)
 -- ---------------------------------------------------------------------
 CREATE TABLE admin (
-    admin_id       INT AUTO_INCREMENT PRIMARY KEY,
-    admin_name     VARCHAR(100) NOT NULL,
-    admin_address  VARCHAR(255),
-    admin_contact  VARCHAR(50),
-    admin_email    VARCHAR(100) NOT NULL UNIQUE,
-    admin_password VARCHAR(255) NOT NULL,
-    admin_role     ENUM('super_admin','church_admin') NOT NULL DEFAULT 'church_admin',
-    church_id      INT NULL,
-    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    admin_photo    VARCHAR(100) NULL,            -- own profile photo, inside uploads/admin_photos/
-    invite_token_hash CHAR(64) NULL,             -- one-time "set your password" link (superadmin/admins.php), sha256 of its token
-    invite_expires DATETIME NULL
-);
+    admin_id          INT(11) NOT NULL AUTO_INCREMENT,
+    admin_name        VARCHAR(100) NOT NULL,
+    admin_address     VARCHAR(255) NULL,
+    admin_contact     VARCHAR(50) NULL,
+    admin_email       VARCHAR(100) NOT NULL,
+    admin_password    VARCHAR(255) NOT NULL,                  -- password_hash()
+    admin_role        VARCHAR(50) NOT NULL DEFAULT 'church_admin',   -- super_admin | church_admin
+    church_id         INT(11) NULL,
+    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    admin_photo       VARCHAR(100) NULL,                      -- file name inside uploads/admin_photos/
+    invite_token_hash VARCHAR(255) NULL,                      -- set-password invite (SHA-256) or a password-reset code (one_time_code.php)
+    invite_expires    TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (admin_id),
+    UNIQUE KEY uq_admin_email (admin_email),
+    CONSTRAINT chk_admin_role CHECK (admin_role IN ('super_admin', 'church_admin'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------------------
--- Table: church_info
+-- Table 4.13: church_info
 -- ---------------------------------------------------------------------
 CREATE TABLE church_info (
-    church_info_id         INT AUTO_INCREMENT PRIMARY KEY,
-    admin_id               INT,                      -- creator/owner admin (usually the Super Admin who added the church)
-    church_name            VARCHAR(100) NOT NULL,
-    church_location        VARCHAR(255),             -- the town shown in the Directory (e.g. Likas)
-    church_address         VARCHAR(255) NULL,        -- full street address, used for the map
-    church_lat             DECIMAL(10,7) NULL,       -- geocoded coordinates, for the Directory's "Nearest Church" feature
-    church_lng             DECIMAL(10,7) NULL,
-    church_location_verified TINYINT(1) NOT NULL DEFAULT 0,  -- 1 = the point above was checked to be at the church (see church_coordinates.sql)
-    church_contact_details VARCHAR(50),              -- phone number
-    church_email           VARCHAR(100) NULL,
-    church_website         VARCHAR(150) NULL,
-    church_facebook        VARCHAR(150) NULL,
-    church_whatsapp        VARCHAR(255) NULL,        -- WhatsApp Community invite link (chat.whatsapp.com/...)
-    church_office_hours    VARCHAR(255),             -- one line per day range, separated by newlines
-    church_history         TEXT NULL,                -- short parish history: paragraphs, then "Year – event" lines (filled by church_history.sql)
-    church_history_source  VARCHAR(255) NULL,        -- web page the history was summarised from
-    church_virtual_tour    VARCHAR(1000) NULL,       -- Google Maps 360° embed address (maps/embed?pb=...), see church_virtual_tour.sql
-    church_priest          VARCHAR(100),             -- (older) only used by church_details.sql, which moves it into church_priests
-    church_priest_title    VARCHAR(50)  NULL,
-    church_photo           VARCHAR(100) NULL,        -- file name inside assets/images/churches/
-    donation_bank_name      VARCHAR(100) NULL,       -- where donors send money (Donation & Offering)
-    donation_account_name   VARCHAR(100) NULL,
-    donation_account_number VARCHAR(40)  NULL,
-    donation_qr_image       VARCHAR(100) NULL,       -- file name inside uploads/donation_qr/
-    created_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_church_admin FOREIGN KEY (admin_id) REFERENCES admin(admin_id) ON DELETE SET NULL
-);
+    church_info_id          INT(11) NOT NULL AUTO_INCREMENT,
+    admin_id                INT(11) NULL,                     -- admin responsible (usually the Super Admin who added it)
+    church_name             VARCHAR(100) NOT NULL,
+    church_location         VARCHAR(255) NULL,                -- the town shown in the Directory
+    church_address          VARCHAR(255) NULL,
+    church_lat              DECIMAL(10,7) NULL,
+    church_lng              DECIMAL(10,7) NULL,
+    church_contact_details  VARCHAR(255) NULL,                -- phone numbers
+    church_email            VARCHAR(100) NULL,
+    church_website          VARCHAR(255) NULL,
+    church_facebook         VARCHAR(255) NULL,
+    church_whatsapp         VARCHAR(50) NULL,                 -- WhatsApp Community invite link
+    church_office_hours     TEXT NULL,                        -- one line per day range
+    church_priest           VARCHAR(255) NULL,
+    church_priest_title     VARCHAR(100) NULL,
+    created_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at              TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    church_photo            VARCHAR(255) NULL,
+    donation_bank_name      VARCHAR(255) NULL,
+    donation_account_name   VARCHAR(255) NULL,
+    donation_account_number VARCHAR(50) NULL,
+    donation_qr_image       VARCHAR(255) NULL,                -- file name inside uploads/donation_qr/
+    church_history          TEXT NULL,                        -- history text; last line "Source: <web address it was summarised from>"
+    church_virtual_tour     VARCHAR(1000) NULL,               -- Google Maps 360° embed address (these are usually longer than 255)
+    PRIMARY KEY (church_info_id),
+    CONSTRAINT fk_church_admin FOREIGN KEY (admin_id) REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- A church's priests (several per church, each with an optional photo).
-CREATE TABLE IF NOT EXISTS church_priests (
-    priest_id    INT AUTO_INCREMENT PRIMARY KEY,
-    church_id    INT NOT NULL,
-    priest_name  VARCHAR(100) NOT NULL,
-    priest_title VARCHAR(50)  NULL,                 -- e.g. Parish Priest, Assistant Priest, Rector
-    priest_photo VARCHAR(100) NULL,                 -- file name inside uploads/priest_photos/ (or assets/images/priests/)
-    priest_dob      DATE NULL,                      -- shown when the priest is clicked on the Church Information page
-    priest_ordained DATE NULL,                      -- ordained priest
-    priest_details  TEXT NULL,                      -- anything else, one item per line (other dates, address, Tel, Email)
-    sort_order   SMALLINT NOT NULL DEFAULT 0,
-    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_priest_church (church_id, sort_order),
-    CONSTRAINT fk_priest_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE CASCADE
-);
-
--- Photo gallery per church (interior, altar, feast days ...), shown under the History on Church Information.
-CREATE TABLE IF NOT EXISTS church_gallery (
-    photo_id    INT AUTO_INCREMENT PRIMARY KEY,
-    church_id   INT NOT NULL,
-    photo_file  VARCHAR(100) NOT NULL,          -- file name inside uploads/church_gallery/
-    caption     VARCHAR(120) NULL,              -- e.g. "Altar", "Feast day 2025"
-    sort_order  INT NOT NULL DEFAULT 0,
-    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    KEY idx_church_gallery_church (church_id),
-    CONSTRAINT fk_church_gallery_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-);
-
--- Now that church_info exists, add the foreign key admin.church_id was missing.
 ALTER TABLE admin
-    ADD CONSTRAINT fk_admin_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE SET NULL;
+    ADD CONSTRAINT fk_admin_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE SET NULL;
 
 -- ---------------------------------------------------------------------
--- Table: user
--- A user's "home parish" is expressed indirectly: user.admin_id points
--- to the Church Admin who manages that user's church. To find which
--- church a user belongs to, join user -> admin -> church_info.
+-- Table 4.12: user (Public User / parishioner)
 -- ---------------------------------------------------------------------
 CREATE TABLE user (
-    user_id       INT AUTO_INCREMENT PRIMARY KEY,
-    admin_id      INT NULL,                          -- (older) the Church Admin of the home parish; church_id below is what the site uses
-    church_id     INT NULL,                          -- home parish -> church_info
-    user_name     VARCHAR(100) NOT NULL,
-    user_email    VARCHAR(100) NOT NULL UNIQUE,
-    user_password VARCHAR(255) NOT NULL,
-    google_sub    VARCHAR(64) NULL UNIQUE,           -- Google account id, set when they sign in with Google
-    user_phone    VARCHAR(20),
-    date_of_birth DATE NULL,
-    user_address  VARCHAR(255) NULL,
-    user_photo    VARCHAR(100) NULL,                 -- file name inside uploads/profile_photos/
-    user_role     VARCHAR(50) DEFAULT 'user',
-    user_verified TINYINT(1) DEFAULT 0,
-    verify_token_hash CHAR(64) NULL,               -- SHA-256 of the user id and the 6-digit code in the verification email
-    verify_expires  DATETIME NULL,                 -- the code stops working after this
-    verify_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,   -- wrong tries on the current code
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_user_admin  FOREIGN KEY (admin_id)  REFERENCES admin(admin_id) ON DELETE SET NULL,
-    CONSTRAINT fk_user_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE SET NULL
-);
+    user_id           INT(11) NOT NULL AUTO_INCREMENT,
+    admin_id          INT(11) NULL,                           -- admin who created the user, if any
+    church_id         INT(11) NULL,                           -- home parish
+    user_name         VARCHAR(100) NOT NULL,
+    user_email        VARCHAR(100) NOT NULL,
+    user_password     VARCHAR(255) NOT NULL,
+    user_phone        VARCHAR(20) NULL,
+    date_of_birth     DATE NULL,
+    user_address      VARCHAR(255) NULL,
+    user_photo        VARCHAR(100) NULL,                      -- file name inside uploads/profile_photos/
+    user_verified     TINYINT(1) NOT NULL DEFAULT 0,
+    verify_token_hash VARCHAR(64) NULL,                       -- email-verification or password-reset code (one_time_code.php)
+    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id),
+    UNIQUE KEY uq_user_email (user_email),
+    CONSTRAINT fk_user_admin  FOREIGN KEY (admin_id)  REFERENCES admin (admin_id) ON DELETE SET NULL,
+    CONSTRAINT fk_user_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.14: announcement_bulletin (announcements and digital bulletins)
+-- An announcement is shown while publish_date <= today and (expires_date is empty or >= today).
+-- A bulletin is an uploaded PDF (file_name) or one made with the Bulletin Builder (body = its JSON snapshot).
+-- ---------------------------------------------------------------------
+CREATE TABLE announcement_bulletin (
+    post_id      INT(11) NOT NULL AUTO_INCREMENT,
+    church_id    INT(11) NOT NULL,
+    post_type    ENUM('announcement', 'bulletin') NOT NULL,
+    title        VARCHAR(150) NOT NULL,
+    body         MEDIUMTEXT NULL,
+    category     VARCHAR(50) NULL,                            -- announcements: General, Liturgical, Community ...
+    topic        VARCHAR(100) NULL,                           -- bulletins: e.g. "4th Sunday of Easter"
+    language     VARCHAR(5) NULL,                             -- bulletins: en, ms, zh or kzj
+    is_urgent    TINYINT(1) NOT NULL DEFAULT 0,
+    is_pinned    TINYINT(1) NOT NULL DEFAULT 0,
+    publish_date DATE NOT NULL,                               -- a bulletin's date
+    expires_date DATE NULL,
+    notified_at  DATETIME NULL,                               -- when it was emailed to subscribers
+    file_name    VARCHAR(150) NULL,                           -- uploaded bulletin PDF inside uploads/bulletins/
+    cover_image  VARCHAR(150) NULL,
+    created_by   INT(11) NULL,
+    created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (post_id),
+    KEY idx_post_church (church_id, post_type, publish_date),
+    CONSTRAINT fk_post_church FOREIGN KEY (church_id)  REFERENCES church_info (church_info_id) ON DELETE CASCADE,
+    CONSTRAINT fk_post_admin  FOREIGN KEY (created_by) REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.15: catechesis_programs
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_programs (
+    program_id       INT(11) NOT NULL AUTO_INCREMENT,
+    church_id        INT(11) NOT NULL,
+    title            VARCHAR(100) NOT NULL,
+    category         VARCHAR(40) NOT NULL,                    -- Children & Youth, Conversion, Growth ...
+    description      TEXT NULL,
+    photo            VARCHAR(100) NULL,                       -- inside uploads/catechesis_photos/
+    frequency        ENUM('weekly', 'monthly_last') NOT NULL DEFAULT 'weekly',
+    weekday          TINYINT(4) NOT NULL DEFAULT 0,           -- 0 = Sunday ... 6 = Saturday
+    start_time       TIME NULL,
+    end_time         TIME NULL,
+    location         VARCHAR(120) NULL,
+    total_sessions   SMALLINT(5) UNSIGNED NOT NULL DEFAULT 20,
+    attendance_mode  ENUM('student_qr', 'session_qr', 'couple') NOT NULL DEFAULT 'student_qr',
+    checkin_token    CHAR(32) NULL,                           -- today's Session QR check-in code
+    checkin_expires  DATETIME NULL,
+    term_label       VARCHAR(30) NULL,
+    notes            TEXT NULL,
+    notes_updated_at TIMESTAMP NULL DEFAULT NULL,
+    created_at       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (program_id),
+    UNIQUE KEY uq_catprog_checkin (checkin_token),
+    KEY idx_catprog_church (church_id),
+    CONSTRAINT fk_catprog_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.16: catechesis_enrolments
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_enrolments (
+    enrolment_id       INT(11) NOT NULL AUTO_INCREMENT,
+    program_id         INT(11) NOT NULL,
+    user_id            INT(11) NOT NULL,
+    church_id          INT(11) NOT NULL,
+    status             ENUM('draft', 'active', 'completed', 'dropped') NOT NULL DEFAULT 'draft',
+    details            JSON NULL,                             -- registration answers (and a couple's partner_name)
+    files              JSON NULL,                             -- uploaded documents (private, uploads/sacrament_docs)
+    attendance         INT(11) NOT NULL DEFAULT 0,            -- lessons attended
+    attendance_updated DATETIME NULL,
+    joined_at          DATETIME NULL,
+    created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    qr_token           CHAR(20) NULL,                         -- the student's own QR code (random)
+    PRIMARY KEY (enrolment_id),
+    UNIQUE KEY uq_program_user (program_id, user_id),
+    UNIQUE KEY uq_cat_qr (qr_token),
+    KEY idx_catenr_church (church_id),
+    CONSTRAINT fk_catenr_program FOREIGN KEY (program_id) REFERENCES catechesis_programs (program_id) ON DELETE CASCADE,
+    CONSTRAINT fk_catenr_user    FOREIGN KEY (user_id)    REFERENCES user (user_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.17: catechesis_attendance_records
+-- 'attendance' rows: one mark per person per date. 'history' rows: every change (old -> new status, who, how).
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_attendance_records (
+    record_id    INT(11) NOT NULL AUTO_INCREMENT,
+    record_type  ENUM('attendance', 'history') NOT NULL,
+    enrolment_id INT(11) NOT NULL,
+    session_date DATE NOT NULL,
+    person       TINYINT(3) UNSIGNED NOT NULL DEFAULT 0,      -- 0 = the student, 1 = the partner in a couple
+    status       ENUM('present', 'absent', 'excused') NULL,   -- attendance rows
+    old_status   VARCHAR(10) NULL,                            -- history rows (NULL = was not marked)
+    new_status   VARCHAR(10) NULL,                            -- history rows (NULL = mark removed)
+    method       VARCHAR(12) NOT NULL DEFAULT 'manual',       -- manual, qr_student, qr_session
+    actor_type   ENUM('admin', 'user') NOT NULL,
+    actor_id     INT(11) NULL,
+    created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (record_id),
+    KEY idx_catrec_enrolment (enrolment_id, record_type, session_date, person),
+    CONSTRAINT fk_catrec_enrolment FOREIGN KEY (enrolment_id) REFERENCES catechesis_enrolments (enrolment_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.18: church_priests
+-- ---------------------------------------------------------------------
+CREATE TABLE church_priests (
+    priest_id       INT(11) NOT NULL AUTO_INCREMENT,
+    church_id       INT(11) NOT NULL,
+    user_id         INT(11) NULL,                             -- the priest's own sign-in (optional)
+    priest_name     VARCHAR(100) NOT NULL,
+    priest_title    VARCHAR(50) NULL,
+    priest_whatsapp VARCHAR(20) NULL,
+    priest_photo    VARCHAR(100) NULL,
+    priest_dob      DATE NULL,
+    priest_ordained DATE NULL,
+    priest_details  TEXT NULL,
+    sort_order      SMALLINT(6) NOT NULL DEFAULT 0,
+    is_active       TINYINT(1) NOT NULL DEFAULT 1,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (priest_id),
+    UNIQUE KEY uq_priest_user (user_id),
+    KEY idx_priest_church (church_id, sort_order),
+    CONSTRAINT fk_priest_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE,
+    CONSTRAINT fk_priest_user   FOREIGN KEY (user_id)   REFERENCES user (user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.19: financial_records (online donations and weekly collections)
+-- A church with financial records cannot be deleted.
+-- ---------------------------------------------------------------------
+CREATE TABLE financial_records (
+    record_id      INT(11) NOT NULL AUTO_INCREMENT,
+    record_type    ENUM('donation', 'collection') NOT NULL,
+    church_id      INT(11) NOT NULL,
+    donor_user_id  INT(11) NULL,
+    donor_name     VARCHAR(100) NULL,
+    donor_phone    VARCHAR(30) NULL,
+    donor_email    VARCHAR(100) NULL,
+    purpose        VARCHAR(100) NULL,
+    message        VARCHAR(500) NULL,
+    amount         DECIMAL(12,2) NOT NULL,
+    payment_method ENUM('bank', 'qr') NULL,
+    receipt_file   VARCHAR(150) NULL,                         -- private, uploads/receipts/
+    status         ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',   -- collections are 'approved'
+    reject_reason  VARCHAR(255) NULL,
+    reviewed_by    INT(11) NULL,
+    reviewed_at    DATETIME NULL,
+    email_sent_at  DATETIME NULL,
+    week_date      DATE NULL,                                 -- collections: the Sunday of that week
+    note           VARCHAR(150) NULL,
+    created_by     INT(11) NULL,
+    created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (record_id),
+    UNIQUE KEY uq_fin_week (record_type, church_id, week_date),   -- one collection per church per date
+    KEY idx_fin_church (church_id, record_type, status, created_at),
+    KEY idx_fin_email (donor_email, created_at),
+    CONSTRAINT fk_fin_church   FOREIGN KEY (church_id)     REFERENCES church_info (church_info_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_fin_user     FOREIGN KEY (donor_user_id) REFERENCES user (user_id) ON DELETE SET NULL,
+    CONSTRAINT fk_fin_reviewer FOREIGN KEY (reviewed_by)   REFERENCES admin (admin_id) ON DELETE SET NULL,
+    CONSTRAINT fk_fin_creator  FOREIGN KEY (created_by)    REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.20: confession_slot
+-- ---------------------------------------------------------------------
+CREATE TABLE confession_slot (
+    slot_id      INT(11) NOT NULL AUTO_INCREMENT,
+    church_id    INT(11) NOT NULL,
+    slot_date    DATE NOT NULL,
+    slot_time    TIME NOT NULL,
+    location     VARCHAR(255) NULL,
+    max_bookings INT(11) NOT NULL DEFAULT 1,
+    PRIMARY KEY (slot_id),
+    UNIQUE KEY uq_slot (church_id, slot_date, slot_time),
+    CONSTRAINT fk_confslot_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.21: events (Church Calendar)
+-- ---------------------------------------------------------------------
+CREATE TABLE events (
+    event_id              INT(11) NOT NULL AUTO_INCREMENT,
+    church_id             INT(11) NOT NULL,
+    title                 VARCHAR(150) NOT NULL,
+    category              ENUM('mass', 'event', 'other') NOT NULL DEFAULT 'event',
+    event_type            VARCHAR(50) NOT NULL DEFAULT 'Event',   -- Mass, Adoration, Meeting, Practice ...
+    event_date            DATE NOT NULL,                     -- the date, or the first date when it repeats
+    start_time            TIME NULL,
+    end_time              TIME NULL,
+    is_all_day            TINYINT(1) NOT NULL DEFAULT 0,
+    location              VARCHAR(150) NULL,
+    description           TEXT NULL,
+    repeat_weekly         TINYINT(1) NOT NULL DEFAULT 0,
+    repeat_until          DATE NULL,
+    registration_required TINYINT(1) NOT NULL DEFAULT 0,
+    capacity              INT(10) UNSIGNED NULL,             -- empty = unlimited
+    created_by            INT(11) NULL,
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (event_id),
+    KEY idx_event_church_date (church_id, event_date),
+    CONSTRAINT fk_event_church FOREIGN KEY (church_id)  REFERENCES church_info (church_info_id) ON DELETE CASCADE,
+    CONSTRAINT fk_event_admin  FOREIGN KEY (created_by) REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.22: event_registrations
+-- ---------------------------------------------------------------------
+CREATE TABLE event_registrations (
+    registration_id INT(11) NOT NULL AUTO_INCREMENT,
+    event_id        INT(11) NOT NULL,
+    user_id         INT(11) NULL,
+    name            VARCHAR(100) NOT NULL,
+    email           VARCHAR(100) NULL,
+    phone           VARCHAR(30) NULL,
+    people          TINYINT(3) UNSIGNED NOT NULL DEFAULT 1,
+    details         TEXT NULL,                               -- JSON: type, parish_id, participants[], questions ...
+    pass_code       CHAR(12) NULL,                           -- secret code on the admission pass (QR)
+    reminded_at     DATETIME NULL,
+    checked_in_at   DATETIME NULL,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (registration_id),
+    UNIQUE KEY uq_event_email (event_id, email),
+    UNIQUE KEY uq_reg_pass (pass_code),
+    CONSTRAINT fk_reg_event FOREIGN KEY (event_id) REFERENCES events (event_id) ON DELETE CASCADE,
+    CONSTRAINT fk_reg_user  FOREIGN KEY (user_id)  REFERENCES user (user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.23: newsletter_subscribers ("Stay Updated")
+-- ---------------------------------------------------------------------
+CREATE TABLE newsletter_subscribers (
+    subscriber_id INT(11) NOT NULL AUTO_INCREMENT,
+    email         VARCHAR(100) NOT NULL,
+    church_id     INT(11) NOT NULL,
+    unsub_token   VARCHAR(64) NULL,
+    created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (subscriber_id),
+    UNIQUE KEY uq_subscriber (email, church_id),
+    UNIQUE KEY uq_unsub_token (unsub_token),
+    CONSTRAINT fk_sub_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.24: pastoral_requests
+-- ---------------------------------------------------------------------
+CREATE TABLE pastoral_requests (
+    request_id   INT(11) NOT NULL AUTO_INCREMENT,
+    user_id      INT(11) NOT NULL,
+    church_id    INT(11) NOT NULL,                           -- always the parishioner's home parish
+    service      VARCHAR(50) NOT NULL,                       -- mass_intention, prayer, counselling, sick_visit ...
+    details      JSON NULL,
+    files        JSON NULL,
+    submitted_at DATETIME NULL,
+    status       ENUM('draft', 'submitted', 'review', 'given', 'declined') NOT NULL DEFAULT 'draft',
+    admin_note   VARCHAR(255) NULL,
+    reviewed_by  INT(11) NULL,
+    reviewed_at  DATETIME NULL,
+    created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (request_id),
+    KEY idx_pcreq_user (user_id),
+    KEY idx_pcreq_church (church_id, status),
+    CONSTRAINT fk_pcreq_user   FOREIGN KEY (user_id)   REFERENCES user (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_pcreq_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.25: pastoral_services
+-- ---------------------------------------------------------------------
+CREATE TABLE pastoral_services (
+    service_id  INT(11) NOT NULL AUTO_INCREMENT,
+    church_id   INT(11) NOT NULL,
+    service_key VARCHAR(30) NOT NULL,                        -- a standard form, or c_<random> for one the church added
+    title       VARCHAR(60) NOT NULL,
+    description VARCHAR(255) NOT NULL,
+    photo       VARCHAR(100) NULL,
+    is_open     TINYINT(1) NOT NULL DEFAULT 1,
+    sort_order  SMALLINT(6) NOT NULL DEFAULT 0,
+    deleted_at  DATETIME NULL,
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (service_id),
+    UNIQUE KEY uq_church_service (church_id, service_key),
+    CONSTRAINT fk_pcsvc_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.26: sacrament_applications
+-- ---------------------------------------------------------------------
+CREATE TABLE sacrament_applications (
+    application_id INT(11) NOT NULL AUTO_INCREMENT,
+    user_id        INT(11) NOT NULL,
+    church_id      INT(11) NOT NULL,
+    sacrament      VARCHAR(50) NOT NULL,                     -- baptism, confession, eucharist, anointing ...
+    status         ENUM('draft', 'submitted', 'verifying', 'review', 'approved', 'rejected', 'cancelled') NOT NULL DEFAULT 'draft',
+    details        JSON NULL,
+    files          JSON NULL,
+    admin_note     VARCHAR(255) NULL,
+    submitted_at   DATETIME NULL,
+    reviewed_by    INT(11) NULL,
+    reviewed_at    DATETIME NULL,
+    created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (application_id),
+    KEY idx_sacapp_user (user_id),
+    KEY idx_sacapp_church (church_id, status),
+    CONSTRAINT fk_sacapp_user   FOREIGN KEY (user_id)   REFERENCES user (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_sacapp_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.27: sacrament_schedules (notes beside each sacrament form; composite key church + sacrament)
+-- ---------------------------------------------------------------------
+CREATE TABLE sacrament_schedules (
+    church_id   INT(11) NOT NULL,
+    sacrament   VARCHAR(50) NOT NULL,
+    line_date   DATE NULL,                                   -- date of the sacrament session
+    line_brief  VARCHAR(255) NULL,                           -- short note, e.g. the godparent briefing
+    line_close  VARCHAR(255) NULL,                           -- registration deadline, or (Anointing) the emergency number
+    notes       TEXT NULL,
+    apply_until DATE NULL,                                   -- applications close by themselves after this day
+    is_open     TINYINT(1) NOT NULL DEFAULT 1,
+    PRIMARY KEY (church_id, sacrament),
+    CONSTRAINT fk_sacsch_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.28: church_gallery
+-- ---------------------------------------------------------------------
+CREATE TABLE church_gallery (
+    photo_id   INT(11) NOT NULL AUTO_INCREMENT,
+    church_id  INT(11) NOT NULL,
+    photo_file VARCHAR(100) NOT NULL,                        -- inside uploads/church_gallery/
+    caption    VARCHAR(120) NULL,
+    sort_order INT(11) NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (photo_id),
+    KEY idx_church_gallery_church (church_id),
+    CONSTRAINT fk_church_gallery_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.29: catechesis_teachers
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_teachers (
+    teacher_id            INT(11) NOT NULL AUTO_INCREMENT,
+    program_id            INT(11) NOT NULL,
+    user_id               INT(11) NOT NULL,
+    role_label            ENUM('teacher', 'catechist', 'facilitator') NOT NULL DEFAULT 'teacher',
+    can_manage_attendance TINYINT(1) NOT NULL DEFAULT 1,
+    can_manage_sessions   TINYINT(1) NOT NULL DEFAULT 1,
+    can_update_progress   TINYINT(1) NOT NULL DEFAULT 0,
+    can_manage_lessons    TINYINT(1) NOT NULL DEFAULT 1,
+    assigned_by           INT(11) NULL,
+    created_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    revoked_at            DATETIME NULL,                     -- NULL = assignment active
+    revoked_by            INT(11) NULL,
+    PRIMARY KEY (teacher_id),
+    UNIQUE KEY uq_cat_teacher (program_id, user_id),
+    KEY idx_cat_teacher_user (user_id, revoked_at),
+    CONSTRAINT fk_catteach_program  FOREIGN KEY (program_id)  REFERENCES catechesis_programs (program_id) ON DELETE CASCADE,
+    CONSTRAINT fk_catteach_user     FOREIGN KEY (user_id)     REFERENCES user (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_catteach_assigned FOREIGN KEY (assigned_by) REFERENCES admin (admin_id) ON DELETE SET NULL,
+    CONSTRAINT fk_catteach_revoked  FOREIGN KEY (revoked_by)  REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.30: catechesis_lessons
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_lessons (
+    lesson_id       INT(11) NOT NULL AUTO_INCREMENT,
+    program_id      INT(11) NOT NULL,
+    position        SMALLINT(5) NOT NULL DEFAULT 0,
+    title           VARCHAR(150) NOT NULL,
+    summary         VARCHAR(300) NULL,
+    body            MEDIUMTEXT NULL,
+    video_url       VARCHAR(300) NULL,
+    file            VARCHAR(60) NULL,                        -- handout inside uploads/catechesis_lessons/ (private)
+    file_name       VARCHAR(150) NULL,
+    is_published    TINYINT(1) NOT NULL DEFAULT 1,
+    created_by_type ENUM('admin', 'user') NULL,
+    created_by_id   INT(11) NULL,
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (lesson_id),
+    KEY idx_catles_program (program_id, position),
+    CONSTRAINT fk_catles_program FOREIGN KEY (program_id) REFERENCES catechesis_programs (program_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.31: catechesis_lesson_progress
+-- ---------------------------------------------------------------------
+CREATE TABLE catechesis_lesson_progress (
+    enrolment_id INT(11) NOT NULL,
+    lesson_id    INT(11) NOT NULL,
+    completed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (enrolment_id, lesson_id),
+    KEY idx_catlp_lesson (lesson_id),
+    CONSTRAINT fk_catlp_enrolment FOREIGN KEY (enrolment_id) REFERENCES catechesis_enrolments (enrolment_id) ON DELETE CASCADE,
+    CONSTRAINT fk_catlp_lesson    FOREIGN KEY (lesson_id)    REFERENCES catechesis_lessons (lesson_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.32: event_organizers
+-- ---------------------------------------------------------------------
+CREATE TABLE event_organizers (
+    organizer_id INT(11) NOT NULL AUTO_INCREMENT,
+    event_id     INT(11) NOT NULL,
+    user_id      INT(11) NOT NULL,
+    assigned_by  INT(11) NULL,
+    assigned_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_by   INT(11) NULL,
+    revoked_at   DATETIME NULL,                              -- NULL = access is active
+    PRIMARY KEY (organizer_id),
+    UNIQUE KEY uq_event_organizer (event_id, user_id),
+    KEY idx_organizer_user (user_id, revoked_at),
+    CONSTRAINT fk_org_event    FOREIGN KEY (event_id)    REFERENCES events (event_id) ON DELETE CASCADE,
+    CONSTRAINT fk_org_user     FOREIGN KEY (user_id)     REFERENCES user (user_id) ON DELETE CASCADE,
+    CONSTRAINT fk_org_assigned FOREIGN KEY (assigned_by) REFERENCES admin (admin_id) ON DELETE SET NULL,
+    CONSTRAINT fk_org_revoked  FOREIGN KEY (revoked_by)  REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.33: event_chat_messages
+-- ---------------------------------------------------------------------
+CREATE TABLE event_chat_messages (
+    message_id      INT(11) NOT NULL AUTO_INCREMENT,
+    event_id        INT(11) NOT NULL,
+    author_type     ENUM('user', 'admin') NOT NULL,
+    author_id       INT(11) NOT NULL,
+    author_name     VARCHAR(100) NOT NULL,
+    body            VARCHAR(1000) NOT NULL,
+    media_file      VARCHAR(80) NULL,
+    media_kind      ENUM('image', 'video') NULL,
+    media_mime      VARCHAR(40) NULL,
+    media_size      INT(10) UNSIGNED NULL,
+    media_w         SMALLINT(5) UNSIGNED NULL,
+    media_h         SMALLINT(5) UNSIGNED NULL,
+    is_announcement TINYINT(1) NOT NULL DEFAULT 0,
+    hidden_at       DATETIME NULL,
+    hidden_by_type  ENUM('user', 'admin') NULL,
+    hidden_by_id    INT(11) NULL,
+    pinned_at       DATETIME NULL,
+    pinned_by       INT(11) NULL,
+    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (message_id),
+    KEY idx_chat_event (event_id, message_id),
+    KEY idx_chat_author (author_type, author_id, created_at),
+    KEY idx_chat_pinned (event_id, pinned_at),
+    CONSTRAINT fk_chat_event FOREIGN KEY (event_id) REFERENCES events (event_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.34: priest_assignments
+-- ---------------------------------------------------------------------
+CREATE TABLE priest_assignments (
+    assignment_id INT(11) NOT NULL AUTO_INCREMENT,
+    church_id     INT(11) NOT NULL,
+    kind          ENUM('request') NOT NULL DEFAULT 'request',
+    request_id    INT(11) NULL,
+    priest_id     INT(11) NULL,
+    service       VARCHAR(30) NOT NULL,
+    starts_at     DATETIME NOT NULL,
+    ends_at       DATETIME NOT NULL,
+    lat           DECIMAL(10,7) NULL,
+    lng           DECIMAL(10,7) NULL,
+    status        ENUM('proposed', 'accepted', 'needs_reassignment', 'completed', 'cancelled') NOT NULL DEFAULT 'proposed',
+    flag_reason   ENUM('declined', 'leave') NULL,
+    flagged_at    DATETIME NULL,
+    confirmed_via ENUM('priest', 'whatsapp') NULL,
+    confirmed_by  INT(11) NULL,
+    confirmed_at  DATETIME NULL,
+    response_note VARCHAR(255) NULL,
+    completed_at  DATETIME NULL,
+    created_by    INT(11) NULL,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    reply_token   CHAR(64) NULL,                             -- WhatsApp answer link
+    reply_expires DATETIME NULL,
+    PRIMARY KEY (assignment_id),
+    UNIQUE KEY uq_assign_request (request_id),
+    UNIQUE KEY uq_reply_token (reply_token),
+    KEY idx_assign_priest (priest_id, starts_at),
+    KEY idx_assign_church (church_id, status, starts_at),
+    CONSTRAINT fk_assign_church  FOREIGN KEY (church_id)  REFERENCES church_info (church_info_id) ON DELETE CASCADE,
+    CONSTRAINT fk_assign_request FOREIGN KEY (request_id) REFERENCES pastoral_requests (request_id) ON DELETE CASCADE,
+    CONSTRAINT fk_assign_priest  FOREIGN KEY (priest_id)  REFERENCES church_priests (priest_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------------------
+-- Table 4.35: priest_leave
+-- ---------------------------------------------------------------------
+CREATE TABLE priest_leave (
+    leave_id   INT(11) NOT NULL AUTO_INCREMENT,
+    priest_id  INT(11) NOT NULL,
+    starts_at  DATETIME NOT NULL,
+    ends_at    DATETIME NOT NULL,
+    reason     VARCHAR(150) NULL,
+    created_by INT(11) NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (leave_id),
+    KEY idx_leave_priest (priest_id, starts_at),
+    CONSTRAINT fk_pleave_priest FOREIGN KEY (priest_id)  REFERENCES church_priests (priest_id) ON DELETE CASCADE,
+    CONSTRAINT fk_pleave_admin  FOREIGN KEY (created_by) REFERENCES admin (admin_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- =====================================================================
 -- SEED DATA
--- Passwords below are real bcrypt hashes of "Password123!" generated
--- with PHP's password_hash(), so you can log in immediately once
--- login.php exists. CHANGE/remove these before your final submission.
+-- Passwords below are real bcrypt hashes of "Password123!" generated with PHP's password_hash(), so you can log in
+-- straight away. CHANGE/remove these before going live.
 -- =====================================================================
 
 -- 1 Super Admin (church_id left NULL: manages the whole Archdiocese, not one church)
@@ -183,50 +684,6 @@ VALUES
 -- 1 demo Public User (home parish = Sacred Heart Cathedral) for the login page's demo buttons
 INSERT INTO user (admin_id, church_id, user_name, user_email, user_password, user_phone, user_verified)
 VALUES (2, 1, 'Abigail Robert', 'demo.user@example.com', '$2y$10$UwZarrCQZMtfcOewuvZOju2jCrIQdi.GglqJVigLpGvcVdhY9ftyy', '+60 12-345 6789', 1);
-
--- ---------------------------------------------------------------------
--- Table: password_resets (Forgot Password flow)
--- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS password_resets (
-    reset_id     INT AUTO_INCREMENT PRIMARY KEY,
-    account_type ENUM('admin','user') NOT NULL,   -- which table account_id points into
-    account_id   INT NOT NULL,
-    token_hash   CHAR(64) NOT NULL UNIQUE,        -- SHA-256 of the account and the emailed 6-digit code; the code is never stored
-    expires_at   DATETIME NOT NULL,
-    attempts     TINYINT UNSIGNED NOT NULL DEFAULT 0,   -- wrong tries on this code
-    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_reset_account (account_type, account_id)
-);
-
--- ---------------------------------------------------------------------
--- Table: site_stats (editable Home page figures)
--- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS site_stats (
-    stat_key    VARCHAR(30) PRIMARY KEY,
-    stat_label  VARCHAR(50) NOT NULL,
-    stat_value  INT UNSIGNED NOT NULL DEFAULT 0,
-    sort_order  TINYINT NOT NULL DEFAULT 0,
-    updated_by  INT NULL,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_stats_admin FOREIGN KEY (updated_by) REFERENCES admin(admin_id) ON DELETE SET NULL
-);
-
-INSERT IGNORE INTO site_stats (stat_key, stat_label, stat_value, sort_order) VALUES
-('population',  'Catholic Population', 250255, 1),
-('parishes',    'Parishes',            23,     2),
-('outstations', 'Outstations',         284,    3),
-('priests',     'Priests',             45,     4);
-
--- ---------------------------------------------------------------------
--- Table: site_content (editable "About Us" section and footer contact details)
--- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS site_content (
-    content_key   VARCHAR(40) PRIMARY KEY,
-    content_value TEXT NOT NULL,
-    updated_by    INT NULL,
-    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    CONSTRAINT fk_content_admin FOREIGN KEY (updated_by) REFERENCES admin(admin_id) ON DELETE SET NULL
-);
 
 -- ---------------------------------------------------------------------
 -- Real parish details (source: catholicadkk.org/parishes, Sept 2026). Unlisted details stay empty.
@@ -320,353 +777,51 @@ UPDATE church_info SET church_priest='Fr Rhobby Mojolou', church_priest_title='P
   church_address='Jalan Tanjung Aru, Kg Baru, P.O. Box 10533, 88806 Kota Kinabalu, Sabah', church_website='stellamarisparish.org'
  WHERE church_name='Stella Maris Church';
 
--- ---------------------------------------------------------------------
--- Announcement & Bulletin page
--- ---------------------------------------------------------------------
--- Announcements shown on a church's page while active:
--- publish_date <= today and (expires_date is empty or >= today).
-CREATE TABLE IF NOT EXISTS announcements (
-    announcement_id INT AUTO_INCREMENT PRIMARY KEY,
-    church_id       INT NOT NULL,
-    title           VARCHAR(150) NOT NULL,
-    body            TEXT NOT NULL,
-    category        VARCHAR(50)  NOT NULL DEFAULT 'General',   -- e.g. Liturgical, Community
-    is_urgent       TINYINT(1)   NOT NULL DEFAULT 0,
-    is_pinned       TINYINT(1)   NOT NULL DEFAULT 0,           -- pinned ones are listed first
-    publish_date    DATE NOT NULL,
-    expires_date    DATE NULL,
-    notified_at     DATETIME NULL,                             -- when it was emailed to subscribers (NULL = not yet)
-    created_by      INT NULL,                                  -- the admin who posted it
-    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_ann_church_date (church_id, publish_date),
-    CONSTRAINT fk_ann_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE CASCADE,
-    CONSTRAINT fk_ann_admin  FOREIGN KEY (created_by) REFERENCES admin(admin_id) ON DELETE SET NULL
-);
-
--- Weekly / special bulletins, stored as PDF files in uploads/bulletins/.
-CREATE TABLE IF NOT EXISTS bulletins (
-    bulletin_id   INT AUTO_INCREMENT PRIMARY KEY,
-    church_id     INT NOT NULL,
-    title         VARCHAR(150) NOT NULL,
-    topic         VARCHAR(100) NULL,                            -- e.g. "4th Sunday of Easter"
-    language      VARCHAR(5) NOT NULL DEFAULT 'en',               -- en, ms, zh or kzj (see BULLETIN_LANGUAGES)
-    bulletin_date DATE NOT NULL,
-    file_name     VARCHAR(150) NULL,                            -- uploaded PDF; NULL for a bulletin made with the Bulletin Builder
-    cover_image   VARCHAR(150) NULL,                            -- image file name inside uploads/bulletins/
-    content       MEDIUMTEXT NULL,                              -- Bulletin Builder: snapshot of what the bulletin shows (JSON)
-    created_by    INT NULL,
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_bul_church_date (church_id, bulletin_date),
-    CONSTRAINT fk_bul_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE CASCADE,
-    CONSTRAINT fk_bul_admin  FOREIGN KEY (created_by) REFERENCES admin(admin_id) ON DELETE SET NULL
-);
-
--- "Stay Updated" sign-ups: one row per email per church.
-CREATE TABLE IF NOT EXISTS newsletter_subscribers (
-    subscriber_id INT AUTO_INCREMENT PRIMARY KEY,
-    email         VARCHAR(100) NOT NULL,
-    church_id     INT NOT NULL,
-    unsub_token   CHAR(32) NULL,                                -- secret in the email unsubscribe link
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_subscriber (email, church_id),
-    UNIQUE KEY uq_unsub_token (unsub_token),
-    CONSTRAINT fk_sub_church FOREIGN KEY (church_id) REFERENCES church_info(church_info_id) ON DELETE CASCADE
-);
-
 -- The example announcement from the page design, for Sacred Heart Cathedral.
-INSERT INTO announcements (church_id, title, body, category, is_urgent, publish_date)
-SELECT c.church_info_id, 'Parish Family Day 2026: Registration Now Open',
+INSERT INTO announcement_bulletin (church_id, post_type, title, body, category, is_urgent, publish_date)
+SELECT c.church_info_id, 'announcement', 'Parish Family Day 2026: Registration Now Open',
        'The annual Parish Family Day will be held on the last Sunday of May. We invite all families to register their participation at the parish office by the end of this week. Volunteers are also needed for various committees.',
        'Liturgical', 1, '2026-04-25'
   FROM church_info c
- WHERE c.church_name = 'Sacred Heart Cathedral'
-   AND NOT EXISTS (SELECT 1 FROM announcements a WHERE a.church_id = c.church_info_id AND a.title = 'Parish Family Day 2026: Registration Now Open');
-
--- ---------------------------------------------------------------------
--- Donation & Offering
--- ---------------------------------------------------------------------
--- One row per submitted donation. The receipt is a private file in uploads/receipts/ that is only
--- served to the church's admins (receipt.php). Financial records are never deleted with a church:
--- a church that has donations cannot be deleted.
-CREATE TABLE IF NOT EXISTS donations (
-    donation_id   INT AUTO_INCREMENT PRIMARY KEY,
-    church_id     INT NOT NULL,
-    donor_user_id INT NULL,                                   -- set when the donor was signed in
-    donor_name    VARCHAR(100) NOT NULL,
-    donor_phone   VARCHAR(30)  NOT NULL,
-    donor_email   VARCHAR(100) NOT NULL,
-    purpose       VARCHAR(100) NOT NULL,                      -- e.g. Weekly Offering, Tithe, Building Fund
-    message       VARCHAR(500) NULL,
-    amount        DECIMAL(12,2) NOT NULL,
-    method        ENUM('bank','qr') NOT NULL,
-    receipt_file  VARCHAR(150) NOT NULL,
-    status        ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
-    reject_reason VARCHAR(255) NULL,
-    reviewed_by   INT NULL,
-    reviewed_at   DATETIME NULL,
-    email_sent_at DATETIME NULL,                              -- when the donor was told the result
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_don_church_status (church_id, status, created_at),
-    INDEX idx_don_email_time (donor_email, created_at),
-    CONSTRAINT fk_don_church FOREIGN KEY (church_id)     REFERENCES church_info(church_info_id) ON DELETE RESTRICT,
-    CONSTRAINT fk_don_user   FOREIGN KEY (donor_user_id) REFERENCES user(user_id)               ON DELETE SET NULL,
-    CONSTRAINT fk_don_admin  FOREIGN KEY (reviewed_by)   REFERENCES admin(admin_id)             ON DELETE SET NULL
-);
-
--- Weekly Collection: each week's total, entered by the church admin and charted for parishioners.
-CREATE TABLE IF NOT EXISTS weekly_collections (
-    collection_id INT AUTO_INCREMENT PRIMARY KEY,
-    church_id     INT NOT NULL,
-    week_date     DATE NOT NULL,                              -- the Sunday of that week
-    amount        DECIMAL(12,2) NOT NULL,
-    note          VARCHAR(150) NULL,
-    created_by    INT NULL,
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_wc_church_week (church_id, week_date),
-    CONSTRAINT fk_wc_church FOREIGN KEY (church_id)  REFERENCES church_info(church_info_id) ON DELETE CASCADE,
-    CONSTRAINT fk_wc_admin  FOREIGN KEY (created_by) REFERENCES admin(admin_id)             ON DELETE SET NULL
-);
+ WHERE c.church_name = 'Sacred Heart Cathedral';
 
 -- Sacred Heart Cathedral's bank account, as given in the design.
 UPDATE church_info SET
     donation_bank_name      = 'Alliance Bank Malaysia Berhad',
     donation_account_name   = 'RTDKK - Sacred Heart Caritas',
     donation_account_number = '101960010200370'
-WHERE church_name = 'Sacred Heart Cathedral' AND donation_bank_name IS NULL;
+WHERE church_name = 'Sacred Heart Cathedral';
 
--- ---------------------------------------------------------------------
--- Church Calendar
--- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS events (
-    event_id              INT AUTO_INCREMENT PRIMARY KEY,
-    church_id             INT NOT NULL,
-    title                 VARCHAR(150) NOT NULL,
-    category              ENUM('mass','event') NOT NULL DEFAULT 'event',   -- the calendar's "Mass Schedule" / "Event" filter
-    event_type            VARCHAR(50)  NOT NULL DEFAULT 'Event',           -- label shown on the chip: Mass, Adoration, Meeting, Practice, ...
-    event_date            DATE NOT NULL,                                   -- the date, or the first date when it repeats
-    start_time            TIME NULL,
-    end_time              TIME NULL,
-    is_all_day            TINYINT(1) NOT NULL DEFAULT 0,
-    location              VARCHAR(150) NULL,
-    description           TEXT NULL,
-    repeat_weekly         TINYINT(1) NOT NULL DEFAULT 0,                   -- repeats every week on the same weekday
-    repeat_until          DATE NULL,                                       -- last date of a weekly repeat (empty = no end)
-    registration_required TINYINT(1) NOT NULL DEFAULT 0,                   -- one-off events only
-    capacity              INT UNSIGNED NULL,                               -- empty = unlimited
-    created_by            INT NULL,
-    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX idx_event_church_date (church_id, event_date),
-    CONSTRAINT fk_event_church FOREIGN KEY (church_id)  REFERENCES church_info(church_info_id) ON DELETE CASCADE,
-    CONSTRAINT fk_event_admin  FOREIGN KEY (created_by) REFERENCES admin(admin_id)             ON DELETE SET NULL
-);
-
-CREATE TABLE IF NOT EXISTS event_registrations (
-    registration_id INT AUTO_INCREMENT PRIMARY KEY,
-    event_id        INT NOT NULL,
-    user_id         INT NULL,                                              -- set when the person was signed in
-    name            VARCHAR(100) NOT NULL,
-    email           VARCHAR(100) NULL,                                     -- optional (an admin may add someone by phone only)
-    phone           VARCHAR(30)  NULL,
-    people          TINYINT UNSIGNED NOT NULL DEFAULT 1,                   -- how many people this registration covers
-    details         TEXT NULL,                                             -- JSON: type, parish_id, participants[], first_time, questions, access
-    pass_code       CHAR(12) NULL,                                         -- secret code on the admission pass (QR)
-    reminded_at     DATETIME NULL,                                         -- when the "event is tomorrow" reminder was emailed
-    checked_in_at   DATETIME NULL,                                         -- when the pass was scanned at the door
-    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_event_email (event_id, email),                           -- one registration per email per event
-    UNIQUE KEY uq_reg_pass (pass_code),
-    CONSTRAINT fk_reg_event FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE CASCADE,
-    CONSTRAINT fk_reg_user  FOREIGN KEY (user_id)  REFERENCES user(user_id)    ON DELETE SET NULL
-);
-
--- Sacrament applications (see database/sacraments.sql)
-CREATE TABLE IF NOT EXISTS sacrament_applications (
-    application_id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id        INT NOT NULL,                          -- the parishioner who applied
-    church_id      INT NOT NULL,                          -- always the parishioner's home parish, never taken from the form
-    sacrament      VARCHAR(30) NOT NULL,                  -- baptism, eucharist, confirmation, ...
-    status         ENUM('draft', 'submitted', 'verifying', 'review', 'approved', 'rejected', 'cancelled') NOT NULL DEFAULT 'draft',
-    details        TEXT NULL,                             -- the form answers, as JSON
-    files          TEXT NULL,                             -- uploaded document names (in uploads/sacrament_docs, private), as JSON
-    admin_note     VARCHAR(255) NULL,
-    submitted_at   DATETIME NULL,
-    reviewed_by    INT NULL,
-    reviewed_at    DATETIME NULL,
-    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    KEY idx_user (user_id),
-    KEY idx_church (church_id, status),
-    CONSTRAINT fk_sacapp_user   FOREIGN KEY (user_id)   REFERENCES user (user_id)              ON DELETE CASCADE,
-    CONSTRAINT fk_sacapp_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Notes shown in the side card of a sacrament form (plain text, one row per church and sacrament).
-CREATE TABLE IF NOT EXISTS sacrament_schedules (
-    church_id  INT NOT NULL,
-    sacrament  VARCHAR(30) NOT NULL,
-    line_date  VARCHAR(150) NULL,    -- e.g. "17 May 2026 (Sun.), 2.00 pm"
-    line_brief VARCHAR(200) NULL,    -- e.g. "10 May 2026 (Sun.), 2.00 pm at St. Matthew Room"
-    line_close VARCHAR(150) NULL,    -- e.g. "Last date to register is 4 May 2026."
-    notes      TEXT NULL,            -- free-text notes for parishioners (used by Confession, see confession-manage.php)
-    apply_until DATE NULL,           -- last day applications are accepted; after it the form closes by itself (NULL = no deadline)
-    is_open    TINYINT(1) NOT NULL DEFAULT 1,   -- a Church Admin closes this sacrament's application form when it's full or past its deadline
-    PRIMARY KEY (church_id, sacrament),
-    CONSTRAINT fk_sacsch_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- The example schedule from the design for Sacred Heart Cathedral (edit it to the real dates).
-INSERT IGNORE INTO sacrament_schedules (church_id, sacrament, line_date, line_brief, line_close)
-SELECT church_info_id, 'baptism', '17 May 2026 (Sun.), 2.00 pm', '10 May 2026 (Sun.), 2.00 pm at St. Matthew Room', 'Last date to register is 4 May 2026.'
+-- The example baptism notes from the design for Sacred Heart Cathedral (edit them to the real dates).
+INSERT INTO sacrament_schedules (church_id, sacrament, line_date, line_brief, line_close)
+SELECT church_info_id, 'baptism', '2026-05-17', '10 May 2026 (Sun.), 2.00 pm at St. Matthew Room', 'Last date to register is 4 May 2026.'
   FROM church_info WHERE church_name = 'Sacred Heart Cathedral';
 
--- Confession times set up by a Church Admin: one row per day + time. max_bookings people can book the same time.
-CREATE TABLE IF NOT EXISTS confession_slots (
-    slot_id      INT AUTO_INCREMENT PRIMARY KEY,
-    church_id    INT NOT NULL,
-    slot_date    DATE NOT NULL,
-    slot_time    TIME NOT NULL,
-    location     VARCHAR(100) NULL,                 -- e.g. "Confessional, Main Church"
-    max_bookings TINYINT UNSIGNED NOT NULL DEFAULT 1,
-    UNIQUE KEY uq_slot (church_id, slot_date, slot_time),
-    CONSTRAINT fk_confslot_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Pastoral & Spiritual Care requests (see database/pastoral.sql)
-CREATE TABLE IF NOT EXISTS pastoral_requests (
-    request_id  INT AUTO_INCREMENT PRIMARY KEY,
-    user_id     INT NOT NULL,                       -- the parishioner who asked
-    church_id   INT NOT NULL,                       -- always the parishioner's home parish, never taken from the form
-    service     VARCHAR(30) NOT NULL,               -- mass_intention, prayer, counselling, sick_visit
-    details     TEXT NULL,                          -- the form answers, as JSON
-    files       TEXT NULL,                          -- uploaded receipt (private, in uploads/sacrament_docs), as JSON
-    submitted_at DATETIME NULL,
-    status      ENUM('draft', 'submitted', 'review', 'given', 'declined') NOT NULL DEFAULT 'draft',
-    admin_note  VARCHAR(255) NULL,
-    reviewed_by INT NULL,
-    reviewed_at DATETIME NULL,
-    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    KEY idx_user (user_id),
-    KEY idx_church (church_id, status),
-    CONSTRAINT fk_pcreq_user   FOREIGN KEY (user_id)   REFERENCES user (user_id)               ON DELETE CASCADE,
-    CONSTRAINT fk_pcreq_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- The services each church offers under Pastoral & Spiritual Care (see database/pastoral_services.sql)
-CREATE TABLE IF NOT EXISTS pastoral_services (
-    service_id  INT AUTO_INCREMENT PRIMARY KEY,
-    church_id   INT NOT NULL,
-    service_key VARCHAR(30) NOT NULL,               -- a standard form (mass_intention, prayer, ...) or c_<random> for one the church added
-    title       VARCHAR(60) NOT NULL,
-    description VARCHAR(255) NOT NULL,
-    photo       VARCHAR(100) NULL,                  -- cover photo: file name inside uploads/pastoral_photos/
-    is_open     TINYINT(1) NOT NULL DEFAULT 1,      -- 0 = shown, but not taking requests at the moment
-    sort_order  SMALLINT NOT NULL DEFAULT 0,
-    deleted_at  DATETIME NULL,                      -- removed by the church: hidden, kept so old requests still show its name
-    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_church_service (church_id, service_key),
-    CONSTRAINT fk_pcsvc_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Catechesis programs and enrolments (see database/catechesis.sql)
-CREATE TABLE IF NOT EXISTS catechesis_programs (
-    program_id     INT AUTO_INCREMENT PRIMARY KEY,
-    church_id      INT NOT NULL,
-    title          VARCHAR(100) NOT NULL,
-    category       VARCHAR(40)  NOT NULL,               -- Children & Youth, Conversion, Growth, ...
-    description    TEXT NULL,
-    photo          VARCHAR(100) NULL,                   -- cover photo: file name inside uploads/catechesis_photos/
-    frequency      ENUM('weekly', 'monthly_last') NOT NULL DEFAULT 'weekly',   -- every week, or the last <weekday> of the month
-    weekday        TINYINT NOT NULL DEFAULT 0,          -- 0 = Sunday ... 6 = Saturday
-    start_time     TIME NULL,
-    end_time       TIME NULL,
-    location       VARCHAR(120) NULL,
-    total_sessions SMALLINT UNSIGNED NOT NULL DEFAULT 20,   -- lessons in the whole programme (progress = attendance / this)
-    term_label     VARCHAR(30) NULL,                    -- e.g. "2026", shown after the title on the overview page
-    notes          TEXT NULL,                           -- Church Admin's freeform update for parishioners (next lesson changes, etc.)
-    notes_updated_at TIMESTAMP NULL,
-    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    KEY idx_church (church_id),
-    CONSTRAINT fk_catprog_church FOREIGN KEY (church_id) REFERENCES church_info (church_info_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-CREATE TABLE IF NOT EXISTS catechesis_enrolments (
-    enrolment_id INT AUTO_INCREMENT PRIMARY KEY,
-    program_id   INT NOT NULL,
-    user_id      INT NOT NULL,                          -- the parishioner who enrolled
-    church_id    INT NOT NULL,                          -- the programme's church
-    status       ENUM('draft', 'active', 'completed', 'dropped') NOT NULL DEFAULT 'draft',
-    details      TEXT NULL,                             -- the registration form answers, as JSON
-    files        TEXT NULL,                             -- uploaded documents (private, in uploads/sacrament_docs), as JSON
-    attendance   SMALLINT UNSIGNED NOT NULL DEFAULT 0,  -- lessons attended = attendance_undated + the "present" rows in catechesis_attendance
-    attendance_undated SMALLINT UNSIGNED NOT NULL DEFAULT 0,  -- lessons counted before dates were kept
-    joined_at    DATETIME NULL,
-    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_program_user (program_id, user_id),   -- one enrolment per person per programme
-    KEY idx_church (church_id),
-    CONSTRAINT fk_catenr_program FOREIGN KEY (program_id) REFERENCES catechesis_programs (program_id) ON DELETE CASCADE,
-    CONSTRAINT fk_catenr_user    FOREIGN KEY (user_id)    REFERENCES user (user_id)                    ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Attendance by date: one row per student per lesson date, marked present or absent.
-CREATE TABLE IF NOT EXISTS catechesis_attendance (
-    attendance_id INT AUTO_INCREMENT PRIMARY KEY,
-    enrolment_id  INT NOT NULL,
-    session_date  DATE NOT NULL,                          -- the day of the lesson
-    status        ENUM('present', 'absent') NOT NULL,
-    marked_by     INT NULL,                               -- the admin who marked it
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_enrolment_date (enrolment_id, session_date),   -- one mark per student per day
-    CONSTRAINT fk_catatt_enrolment FOREIGN KEY (enrolment_id) REFERENCES catechesis_enrolments (enrolment_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
--- Lesson materials of a program (see database/catechesis_lessons.sql), and which ones each student has done.
-CREATE TABLE IF NOT EXISTS catechesis_lessons (
-    lesson_id    INT AUTO_INCREMENT PRIMARY KEY,
-    program_id   INT NOT NULL,
-    position     SMALLINT UNSIGNED NOT NULL DEFAULT 0,  -- order in the program (1, 2, 3 ...)
-    title        VARCHAR(150) NOT NULL,
-    summary      VARCHAR(300) NULL,                     -- one line shown in the lesson list
-    body         MEDIUMTEXT NULL,                       -- the lesson text (plain text; blank lines start a new paragraph)
-    video_url    VARCHAR(300) NULL,                     -- YouTube / Vimeo (shown in the page) or any other link
-    file         VARCHAR(60) NULL,                      -- handout: file name inside uploads/catechesis_lessons/ (private)
-    file_name    VARCHAR(150) NULL,                     -- the handout's original name, for the download
-    is_published TINYINT(1) NOT NULL DEFAULT 1,         -- 0 = draft, only the admins see it
-    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    KEY idx_program (program_id, position),
-    CONSTRAINT fk_catles_program FOREIGN KEY (program_id) REFERENCES catechesis_programs (program_id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-CREATE TABLE IF NOT EXISTS catechesis_lesson_progress (
-    enrolment_id INT NOT NULL,
-    lesson_id    INT NOT NULL,
-    completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (enrolment_id, lesson_id),
-    KEY idx_lesson (lesson_id),
-    CONSTRAINT fk_catlp_enrolment FOREIGN KEY (enrolment_id) REFERENCES catechesis_enrolments (enrolment_id) ON DELETE CASCADE,
-    CONSTRAINT fk_catlp_lesson    FOREIGN KEY (lesson_id)    REFERENCES catechesis_lessons (lesson_id)         ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
 -- The three programs from the design for Sacred Heart Cathedral (edit or delete them from Catechesis Management).
-INSERT INTO catechesis_programs (church_id, title, category, description, frequency, weekday, start_time, end_time, location, total_sessions, term_label)
-SELECT c.church_info_id, p.title, p.category, p.description, p.frequency, p.weekday, p.start_time, p.end_time, p.location, p.total_sessions, p.term_label
+INSERT INTO catechesis_programs (church_id, title, category, description, frequency, weekday, start_time, end_time, location, total_sessions, attendance_mode, term_label)
+SELECT c.church_info_id, p.title, p.category, p.description, p.frequency, p.weekday, p.start_time, p.end_time, p.location, p.total_sessions, p.attendance_mode, p.term_label
   FROM church_info c
   JOIN (
         SELECT 'Sunday School' AS title, 'Children & Youth' AS category,
                'Foundational religious education for children aged 5-16, following the liturgical year.' AS description,
-               'weekly' AS frequency, 0 AS weekday, '08:30:00' AS start_time, '10:00:00' AS end_time, 'Parish Community Hall' AS location, 40 AS total_sessions, '2026' AS term_label
+               'weekly' AS frequency, 0 AS weekday, '08:30:00' AS start_time, '10:00:00' AS end_time, 'Parish Community Hall' AS location, 40 AS total_sessions, 'student_qr' AS attendance_mode, '2026' AS term_label
         UNION ALL SELECT 'RCIA', 'Conversion',
                'Rite of Christian Initiation for Adults. A journey of discovery for those seeking full communion with the Church.',
-               'weekly', 2, '19:30:00', '21:00:00', 'Cathedral Meeting Room', 24, '2026'
+               'weekly', 2, '19:30:00', '21:00:00', 'Cathedral Meeting Room', 24, 'session_qr', '2026'
         UNION ALL SELECT 'Adult Faith Formation', 'Growth',
                'Monthly seminars and study groups focused on scripture, theology, and the social teachings of the Church.',
-               'monthly_last', 6, NULL, NULL, 'Main Auditorium', 12, '2026'
+               'monthly_last', 6, NULL, NULL, 'Main Auditorium', 12, 'session_qr', '2026'
        ) p
- WHERE c.church_name = 'Sacred Heart Cathedral'
-   AND NOT EXISTS (SELECT 1 FROM catechesis_programs x WHERE x.church_id = c.church_info_id);
+ WHERE c.church_name = 'Sacred Heart Cathedral';
+
+-- Anointing of the Sick: the after-hours emergency number shown beside the form (edit it on Sacrament Forms).
+INSERT INTO sacrament_schedules (church_id, sacrament, line_close)
+SELECT church_info_id, 'anointing', '+60 88 123 4567'
+  FROM church_info WHERE church_name = 'Sacred Heart Cathedral';
+
+-- Each church's parish priest goes into church_priests (Table 4.18), where the Church Information page lists them
+-- (several per church, with photos). church_info.church_priest / church_priest_title keep the original text.
+INSERT INTO church_priests (church_id, priest_name, priest_title)
+SELECT c.church_info_id, c.church_priest, NULLIF(c.church_priest_title, '')
+  FROM church_info c
+ WHERE c.church_priest IS NOT NULL AND c.church_priest <> '';

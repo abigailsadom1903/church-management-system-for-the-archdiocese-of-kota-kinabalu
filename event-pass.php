@@ -10,7 +10,6 @@ require __DIR__ . '/includes/event_helpers.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
-ev_reg_ensure($pdo);
 $code = strtoupper(trim((string)($_GET['code'] ?? '')));
 $reg = null;
 if (ev_pass_valid($code)) {

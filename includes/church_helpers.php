@@ -107,7 +107,7 @@ function ann_icon(string $name, int $size = 15): string
     ];
     return '<svg width="' . $size . '" height="' . $size . '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' . $paths[$name] . '</svg>';
 }
-// ---- Priests (a church can have several; see database/church_priests.sql) ----------------------
+// ---- Priests (a church can have several: church_priests) --------------------------------------
 
 /**
  * SQL for "all this church's priests, comma-separated", to use as a column where only the names are needed:
@@ -185,6 +185,36 @@ function church_group_by_area(array $churches): array
     }
     unset($g);
     return array_filter($groups, fn($g) => $g['churches']);
+}
+
+// church_info.church_history keeps the parish history and, on its last line, where it was summarised from:
+//     <paragraphs and "Year – event" lines>\n\nSource: https://...
+// The pages work with the two parts separately (as 'church_history' and 'church_history_source').
+
+/** [history text, source web address] of a stored church_history value. */
+function church_history_parts(?string $stored): array
+{
+    $stored = str_replace("\r", '', (string)$stored);
+    if (preg_match('/\n?^Source: (\S+)\s*\z/m', $stored, $m, PREG_OFFSET_CAPTURE)) {
+        return [rtrim(substr($stored, 0, $m[0][1])), $m[1][0]];
+    }
+    return [trim($stored), ''];
+}
+
+/** The value to store for a history text and its source (null when both are empty). */
+function church_history_store(?string $text, ?string $source): ?string
+{
+    $text = trim((string)$text);
+    $source = trim((string)$source);
+    if ($source !== '') $text = ($text !== '' ? $text . "\n\n" : '') . 'Source: ' . $source;
+    return $text !== '' ? $text : null;
+}
+
+/** A church_info row with church_history split into 'church_history' (text) and 'church_history_source'. */
+function church_with_history_parts(array $row): array
+{
+    [$row['church_history'], $row['church_history_source']] = church_history_parts($row['church_history'] ?? null);
+    return $row;
 }
 
 /**

@@ -49,7 +49,7 @@ function pc_services(PDO $pdo, int $churchId, bool $withRemoved = false, bool $f
                     $rows = array_column($read->fetchAll(), null, 'service_key');
                 }
             } catch (PDOException $ex) {
-                $rows = [];   // table not created yet (database/pastoral_services.sql): fall back to the standard list
+                $rows = [];   // fall back to the standard list
             }
         }
         if (!$rows) {

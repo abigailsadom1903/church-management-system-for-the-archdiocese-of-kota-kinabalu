@@ -82,7 +82,6 @@ unset($_SESSION['event_registered']);
 // ---- My registrations: coming up first (soonest at the top), then the ones already past ---------
 $mine = [];
 if ($uid) {
-    ev_reg_ensure($pdo);
     // Registrations made before admission passes existed get their pass code now.
     $old = $pdo->prepare('SELECT registration_id FROM event_registrations WHERE user_id = ? AND pass_code IS NULL');
     $old->execute([$uid]);
@@ -108,6 +107,9 @@ if ($uid) {
 
 $upcoming = array_values(array_filter($mine, fn($m) => $m['event_date'] >= $today));
 $past     = array_values(array_filter($mine, fn($m) => $m['event_date'] < $today));
+// Unread messages in each event's community chat (the chat belongs to people registered for the event).
+require_once __DIR__ . '/includes/event_access.php';
+$chatUnread = $uid ? ev_chat_unread($pdo, array_column($mine, 'event_id'), 'user', $uid) : [];
 
 $pageTitle = 'My Event Registrations';
 $activeNav = 'services';
@@ -178,6 +180,8 @@ include __DIR__ . '/includes/header.php';
                             </ul>
                             <div class="me-acts">
                                 <?php if ($m['pass_code']): ?><a class="me-btn is-solid" href="event-pass.php?code=<?= e($m['pass_code']) ?>"><?= ev_icon('ticket', 14) ?> View pass</a><?php endif; ?>
+                                <?php $n = $chatUnread[(int)$m['event_id']] ?? 0; ?>
+                                <a class="me-btn is-outline" href="event-chat.php?id=<?= (int)$m['event_id'] ?>"><?= ev_icon('mail', 14) ?> Community chat<?php if ($n): ?> <span class="chat-unread" aria-label="<?= $n ?> unread"><?= $n > 99 ? '99+' : $n ?></span><?php endif; ?></a>
                                 <form method="post" action="my-events.php">
                                     <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
                                     <input type="hidden" name="action" value="remind">
@@ -206,6 +210,7 @@ include __DIR__ . '/includes/header.php';
                             <small><?= e(date('l j M Y', $ts)) ?> &middot; <?= e(event_time_text($m)) ?> &middot; <?= e($m['church_name']) ?> &middot; <?= people_label((int)$m['people']) ?></small>
                         </span>
                         <span class="me-passed"><?= ev_icon('clock', 12) ?> Event has passed</span>
+                        <?php if ($n = $chatUnread[(int)$m['event_id']] ?? 0): ?><span class="chat-unread" title="Unread messages in the event chat"><?= $n > 99 ? '99+' : $n ?></span><?php endif; ?>
                     </a>
                 <?php endforeach; ?>
             </div>

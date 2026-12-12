@@ -72,53 +72,87 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$ready = 0;
-foreach ($churches as $c) if ($c['donation_bank_name'] && $c['donation_account_name'] && $c['donation_account_number']) $ready++;
+// A church is only really ready when its details are real: the seeded "(SAMPLE)" accounts do not count.
+$isSample = fn(array $c) => stripos((string)$c['donation_account_name'], '(SAMPLE)') !== false || preg_match('/^[0\s\-]+$/', (string)$c['donation_account_number']);
+$ready = $sampleN = $noneN = $qrN = 0;
+foreach ($churches as $c) {
+    $set = $c['donation_bank_name'] && $c['donation_account_name'] && $c['donation_account_number'];
+    if (!$set) $noneN++; elseif ($isSample($c)) $sampleN++; else $ready++;
+    if (qr_image_url($c['donation_qr_image'])) $qrN++;
+}
 
 $pageTitle = 'Payment Details - All Churches';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="dm-page ds-page">
+<main class="dm-page ds-page dsx">
     <?php back_button('donation-report.php', 'Back to donation reports'); ?>
-    <header class="page-heading">
-        <h1>Donation Payment Details</h1>
-        <p>The bank account each church shows to donors. <strong><?= $ready ?> of <?= count($churches) ?></strong> churches are ready to receive donations.</p>
+    <header class="rgx-head srx-head">
+        <span class="srx-head-ico" aria-hidden="true"><?= don_icon('bank', 26) ?></span>
+        <div class="rgx-title">
+            <span class="rgx-kicker">Giving &middot; Payment details</span>
+            <h1>Bank details for donations</h1>
+            <p class="rgx-facts"><span>The account each church shows to donors. Donors send real money to it, so enter each parish&rsquo;s own account exactly as its office gave it to you.</span></p>
+        </div>
+        <nav class="rgx-links" aria-label="Donation pages">
+            <a href="donation-report.php"><?= don_icon('trend', 14) ?> Reports</a>
+            <a href="donation-manage.php"><?= don_icon('heart', 14) ?> Manage donations</a>
+        </nav>
     </header>
 
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
     <?php if (isset($errors['form'])): ?><div class="alert info-alert" role="alert"><?= e($errors['form']) ?></div><?php endif; ?>
     <?php if ($errors && !isset($errors['form'])): ?><div class="alert info-alert" role="alert">Nothing was saved. Please fix the <?= count($errors) ?> highlighted <?= count($errors) === 1 ? 'row' : 'rows' ?>.</div><?php endif; ?>
 
-    <div class="dm-links">
-        <a href="donation-report.php">Donation reports</a>
-        <a href="donation-manage.php">Manage donations</a>
+    <div class="cpx-kpis">
+        <div class="cpx-kpi"><small>Ready for donations</small><b><?= $ready ?> <i>of <?= count($churches) ?></i></b><span class="cpx-meter"><i style="width: <?= count($churches) ? round($ready / count($churches) * 100) : 0 ?>%"></i></span></div>
+        <div class="cpx-kpi<?= $sampleN ? ' is-warn' : '' ?>"><small>Still sample details</small><b><?= $sampleN ?></b><span><?= $sampleN ? 'Donors see a made-up account' : 'None left' ?></span></div>
+        <div class="cpx-kpi"><small>Not set up</small><b><?= $noneN ?></b><span>Shows &ldquo;Online giving is not set up yet&rdquo;</span></div>
+        <div class="cpx-kpi"><small>DuitNow QR</small><b><?= $qrN ?></b><span>Added by Church Admins</span></div>
     </div>
 
-    <p class="ds-note">Enter each parish's <strong>own</strong> account exactly as its parish office gave it to you, because donors send real money to it.
-        A church with no details shows &ldquo;Online giving is not set up yet&rdquo;. Church Admins can also edit their own church's details, and add a DuitNow QR image, on their Manage Donations page.</p>
+    <?php if ($sampleN): ?>
+        <div class="srx-alert dsx-alert">
+            <span class="srx-alert-ico" aria-hidden="true"><?= don_icon('shield', 20) ?></span>
+            <div><b><?= $sampleN ?> churches still show sample bank details</b><span>A donor could try to pay into &ldquo;0000 0000 0000&rdquo;. Enter the real account, or press <b>Clear</b> so the church shows &ldquo;not set up yet&rdquo; until you have it.</span></div>
+            <button type="button" class="srx-alert-go" data-show-btn="todo">Show only these</button>
+        </div>
+    <?php endif; ?>
 
-    <form method="post" action="donation-settings.php" class="ds-form" novalidate>
+    <form method="post" action="donation-settings.php" class="ds-form" id="dsx-form" novalidate>
         <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
         <input type="hidden" name="action" value="save_all">
-        <div class="dm-table-card">
+        <section class="ctx-card adx-list">
+            <header class="adx-list-head">
+                <h2>Churches <span class="cpx-count"><?= count($churches) ?></span></h2>
+                <div class="adx-tools">
+                    <div class="rgx-seg" role="group" aria-label="Show">
+                        <button type="button" class="is-on" data-show="all" aria-pressed="true">All</button>
+                        <button type="button" data-show="todo" aria-pressed="false">Needs real details <span><?= $sampleN + $noneN ?></span></button>
+                        <button type="button" data-show="ready" aria-pressed="false">Ready <span><?= $ready ?></span></button>
+                    </div>
+                    <label class="rgx-find"><?= don_icon('search', 15) ?><input type="search" id="dsx-find" placeholder="Find a church" aria-label="Find a church"></label>
+                </div>
+            </header>
             <div class="table-wrap">
-                <table class="dm-table ds-table">
-                    <thead><tr><th>Church</th><th>Bank</th><th>Account Name</th><th>Account Number</th><th>Status</th></tr></thead>
+                <table class="dm-table ds-table dsx-table">
+                    <thead><tr><th>Church</th><th>Bank</th><th>Account name</th><th>Account number</th><th>Status</th></tr></thead>
                     <tbody>
                     <?php foreach ($churches as $c): $id = (int)$c['church_info_id']; $r = $form[$id];
                         $ok = $r['bank'] !== '' && $r['name'] !== '' && $r['no'] !== '';
-                        $sample = stripos($r['name'], '(SAMPLE)') !== false; ?>
-                        <tr class="<?= isset($errors[$id]) ? 'has-error' : '' ?>">
+                        $sample = $ok && (stripos($r['name'], '(SAMPLE)') !== false || preg_match('/^[0\s\-]+$/', $r['no']));
+                        $state = !$ok ? 'none' : ($sample ? 'sample' : 'ready'); ?>
+                        <tr class="is-<?= $state ?><?= isset($errors[$id]) ? ' has-error' : '' ?>" data-state="<?= $state ?>" data-find="<?= e(mb_strtolower($c['church_name'] . ' ' . $c['church_location'])) ?>">
                             <td><span class="dn-name"><?= e($c['church_name']) ?></span><span class="dn-sub"><?= e($c['church_location']) ?></span></td>
-                            <td><input type="text" name="rows[<?= $id ?>][bank]" value="<?= e($r['bank']) ?>" maxlength="100" placeholder="Bank" aria-label="Bank for <?= e($c['church_name']) ?>"></td>
+                            <td><input type="text" name="rows[<?= $id ?>][bank]" value="<?= e($r['bank']) ?>" maxlength="100" placeholder="e.g. Public Bank Berhad" list="dsx-banks" aria-label="Bank for <?= e($c['church_name']) ?>"></td>
                             <td><input type="text" name="rows[<?= $id ?>][name]" value="<?= e($r['name']) ?>" maxlength="100" placeholder="Account name" aria-label="Account name for <?= e($c['church_name']) ?>"></td>
                             <td><input type="text" name="rows[<?= $id ?>][no]" value="<?= e($r['no']) ?>" maxlength="40" inputmode="numeric" placeholder="Account number" aria-label="Account number for <?= e($c['church_name']) ?>"></td>
-                            <td>
-                                <?php if ($sample): ?><span class="st-badge st-pending">Sample</span>
-                                <?php elseif ($ok): ?><span class="st-badge st-approved"><?= don_icon('check', 13) ?> Ready</span>
-                                <?php else: ?><span class="st-badge st-none">Not set</span><?php endif; ?>
-                                <?php if (qr_image_url($c['donation_qr_image'])): ?><span class="dn-sub">+ QR image</span><?php endif; ?>
+                            <td class="dsx-st">
+                                <?php if ($sample): ?><span class="adx-st is-wait">Sample</span>
+                                <?php elseif ($ok): ?><span class="adx-st is-ok">Ready</span>
+                                <?php else: ?><span class="adx-st is-off">Not set up</span><?php endif; ?>
+                                <?php if (qr_image_url($c['donation_qr_image'])): ?><span class="dn-sub">+ DuitNow QR</span><?php endif; ?>
+                                <?php if ($ok): ?><button type="button" class="dsx-clear" data-clear title="Empty this row, so the church shows &ldquo;not set up yet&rdquo;">Clear</button><?php endif; ?>
                                 <?php if (isset($errors[$id])): ?><span class="row-error"><?= e($errors[$id]) ?></span><?php endif; ?>
                             </td>
                         </tr>
@@ -126,11 +160,60 @@ include __DIR__ . '/includes/header.php';
                     </tbody>
                 </table>
             </div>
-        </div>
-        <div class="don-actions ds-actions">
-            <a href="donation-settings.php" class="btn-cancel">Reset</a>
-            <button type="submit" class="btn-save">Save all</button>
+            <p class="cpx-empty" id="dsx-none" hidden>No churches match.</p>
+        </section>
+        <datalist id="dsx-banks">
+            <?php foreach (['Affin Bank Berhad', 'Alliance Bank Malaysia Berhad', 'AmBank (M) Berhad', 'Bank Islam Malaysia Berhad', 'Bank Rakyat', 'CIMB Bank Berhad', 'Hong Leong Bank Berhad', 'HSBC Bank Malaysia Berhad', 'Maybank (Malayan Banking Berhad)', 'OCBC Bank (Malaysia) Berhad', 'Public Bank Berhad', 'RHB Bank Berhad', 'Standard Chartered Bank Malaysia Berhad', 'UOB Malaysia Berhad'] as $b): ?><option value="<?= e($b) ?>"><?php endforeach; ?>
+        </datalist>
+
+        <div class="efx-bar">
+            <p id="dsx-changes"><?= don_icon('shield', 14) ?> Church Admins can also edit their own church&rsquo;s details and add a DuitNow QR on their Manage Donations page.</p>
+            <div>
+                <a href="donation-settings.php" class="efx-cancel">Undo changes</a>
+                <button type="submit" class="efx-save"><?= don_icon('check', 15) ?> Save all</button>
+            </div>
         </div>
     </form>
 </main>
+<script>
+(function () {
+    var form = document.getElementById('dsx-form'), rows = form.querySelectorAll('tbody tr'), find = document.getElementById('dsx-find'), none = document.getElementById('dsx-none'), show = 'all';
+    var msg = document.getElementById('dsx-changes'), first = msg.innerHTML;
+    function apply() {
+        var q = find.value.trim().toLowerCase(), n = 0;
+        rows.forEach(function (r) {
+            var st = r.dataset.state, ok = (show === 'all' || (show === 'ready' ? st === 'ready' : st !== 'ready')) && (!q || r.dataset.find.indexOf(q) !== -1);
+            r.hidden = !ok; if (ok) n++;
+        });
+        none.hidden = n > 0;
+    }
+    function pick(v) {
+        show = v;
+        document.querySelectorAll('[data-show]').forEach(function (x) { x.classList.toggle('is-on', x.dataset.show === v); x.setAttribute('aria-pressed', x.dataset.show === v ? 'true' : 'false'); });
+        apply();
+    }
+    document.querySelectorAll('[data-show]').forEach(function (b) { b.addEventListener('click', function () { pick(b.dataset.show); }); });
+    document.querySelectorAll('[data-show-btn]').forEach(function (b) { b.addEventListener('click', function () { pick(b.dataset.showBtn); form.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); });
+    find.addEventListener('input', apply);
+
+    // Count the rows that changed, so nothing is lost by leaving the page.
+    function changed() {
+        var n = 0;
+        rows.forEach(function (r) {
+            var diff = Array.prototype.some.call(r.querySelectorAll('input'), function (i) { return i.value !== i.defaultValue; });
+            r.classList.toggle('is-changed', diff); if (diff) n++;
+        });
+        msg.innerHTML = n ? '<b>' + n + ' church' + (n === 1 ? '' : 'es') + ' changed</b> &middot; not saved yet' : first;
+        msg.classList.toggle('is-dirty', n > 0);
+        return n;
+    }
+    form.addEventListener('input', changed);
+    form.querySelectorAll('[data-clear]').forEach(function (b) {
+        b.addEventListener('click', function () { b.closest('tr').querySelectorAll('input').forEach(function (i) { i.value = ''; }); changed(); });
+    });
+    var saving = false;
+    form.addEventListener('submit', function () { saving = true; });
+    window.addEventListener('beforeunload', function (e) { if (!saving && changed()) { e.preventDefault(); e.returnValue = ''; } });
+})();
+</script>
 <?php include __DIR__ . '/includes/footer.php'; ?>

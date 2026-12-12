@@ -56,9 +56,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->beginTransaction();
             $pdo->prepare("UPDATE {$table[0]} SET {$table[1]} = ? WHERE {$table[2]} = ?")
                 ->execute([password_hash($password, PASSWORD_DEFAULT), $reset['account_id']]);
-            // Burn every outstanding code for this account.
-            $pdo->prepare('DELETE FROM password_resets WHERE account_type = ? AND account_id = ?')
-                ->execute([$reset['account_type'], $reset['account_id']]);
+            // The code is used up.
+            finish_reset($pdo, $reset['account_type'], (int)$reset['account_id']);
             $pdo->commit();
 
             unset($_SESSION['csrf'], $_SESSION['reset_email']);

@@ -83,9 +83,9 @@ foreach ($pdo->query(
 
 // Donations
 foreach ($pdo->query(
-    "SELECT d.donation_id, d.donor_name, d.donor_email, d.donor_phone, d.purpose, d.method, d.amount, d.status, d.created_at, c.church_name
-       FROM donations d JOIN church_info c ON c.church_info_id = d.church_id
-      WHERE 1" . $scope('d.church_id') . ' ORDER BY d.created_at DESC'
+    "SELECT d.record_id AS donation_id, d.donor_name, d.donor_email, d.donor_phone, d.purpose, d.payment_method AS method, d.amount, d.status, d.created_at, c.church_name
+       FROM financial_records d JOIN church_info c ON c.church_info_id = d.church_id
+      WHERE d.record_type = 'donation'" . $scope('d.church_id') . ' ORDER BY d.created_at DESC'
 ) as $r) {
     $add('Donation', donation_ref((int)$r['donation_id']), $r['church_name'], $r['donor_name'], $r['donor_email'], $r['donor_phone'],
         $r['purpose'] . ' (' . DONATION_METHOD_SHORT[$r['method']] . ')', donation_status($r['status'])[0], $r['created_at'], number_format((float)$r['amount'], 2, '.', ''));

@@ -94,11 +94,11 @@ function send_due_announcement_emails(PDO $pdo, int $churchId): int
 {
     try {
         $stmt = $pdo->prepare(
-            'SELECT announcement_id, title, body, category, is_urgent, publish_date
-               FROM announcements
-              WHERE church_id = ? AND notified_at IS NULL
+            "SELECT post_id AS announcement_id, title, body, category, is_urgent, publish_date
+               FROM announcement_bulletin
+              WHERE church_id = ? AND post_type = 'announcement' AND notified_at IS NULL
                 AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE())
-           ORDER BY publish_date, announcement_id'
+           ORDER BY publish_date, post_id"
         );
         $stmt->execute([$churchId]);
         $due = $stmt->fetchAll();
@@ -113,7 +113,7 @@ function send_due_announcement_emails(PDO $pdo, int $churchId): int
         $stmt->execute([$churchId]);
         $subscribers = $stmt->fetchAll();
 
-        $claim    = $pdo->prepare('UPDATE announcements SET notified_at = NOW(), updated_at = updated_at WHERE announcement_id = ? AND notified_at IS NULL');
+        $claim    = $pdo->prepare('UPDATE announcement_bulletin SET notified_at = NOW(), updated_at = updated_at WHERE post_id = ? AND notified_at IS NULL');
         $setToken = $pdo->prepare('UPDATE newsletter_subscribers SET unsub_token = ? WHERE subscriber_id = ?');
         $viewUrl  = site_base_url() . '/announcements.php?church=' . $churchId;
         $sent = 0;
@@ -140,13 +140,13 @@ function send_due_announcement_emails(PDO $pdo, int $churchId): int
 
             if ($subscribers && $ok === 0) {
                 // Nothing went out: leave it unsent so it is tried again the next time the page is opened.
-                $pdo->prepare('UPDATE announcements SET notified_at = NULL, updated_at = updated_at WHERE announcement_id = ?')->execute([$a['announcement_id']]);
+                $pdo->prepare('UPDATE announcement_bulletin SET notified_at = NULL, updated_at = updated_at WHERE post_id = ?')->execute([$a['announcement_id']]);
                 break;
             }
         }
         return $sent;
     } catch (PDOException $ex) {
-        return 0;   // columns not added yet (database/announcement_emails.sql)
+        return 0;   // database not reachable: try again on the next page load
     }
 }
 
@@ -155,9 +155,9 @@ function announcement_emails_pending(PDO $pdo, int $churchId): bool
 {
     try {
         $stmt = $pdo->prepare(
-            'SELECT 1 FROM announcements
-              WHERE church_id = ? AND notified_at IS NULL
-                AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE()) LIMIT 1'
+            "SELECT 1 FROM announcement_bulletin
+              WHERE church_id = ? AND post_type = 'announcement' AND notified_at IS NULL
+                AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE()) LIMIT 1"
         );
         $stmt->execute([$churchId]);
         return (bool)$stmt->fetch();

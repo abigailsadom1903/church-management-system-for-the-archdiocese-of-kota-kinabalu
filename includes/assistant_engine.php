@@ -14,7 +14,7 @@ require_once __DIR__ . '/site_content.php';
 require_once __DIR__ . '/review_queue.php';
 
 /** Quick-reply chips shown under the assistant's greeting and answers. */
-const ASSISTANT_CHIPS = ['Find Mass Times', 'Request a Prayer', 'How to register for Baptism?', 'Support for Sick Visit'];
+const ASSISTANT_CHIPS = ['Find Mass Times', 'How to register for Baptism?', 'Support for Sick Visit'];
 
 /** Words the assistant listens for, used to forgive small typing mistakes ("baptisim", "confesion", "donasion"). */
 const ASSISTANT_VOCAB = [
@@ -245,7 +245,7 @@ function assistant_my_records(PDO $pdo, int $userId, ?string $only): array
         if ($stmt->rowCount()) $links[] = ['My pastoral requests', 'pastoral-care.php'];
     }
     if ($want('donations')) {
-        $stmt = $pdo->prepare('SELECT donation_id, amount, status, reject_reason, created_at FROM donations WHERE donor_user_id = ? ORDER BY created_at DESC, donation_id DESC LIMIT 3');
+        $stmt = $pdo->prepare("SELECT record_id AS donation_id, amount, status, reject_reason, created_at FROM financial_records WHERE record_type = 'donation' AND donor_user_id = ? ORDER BY created_at DESC, record_id DESC LIMIT 3");
         $stmt->execute([$userId]);
         foreach ($stmt->fetchAll() as $d) {
             $lines[] = '• **Donation** ' . donation_ref((int)$d['donation_id']) . ', ' . rm($d['amount']) . ' on ' . date('j M Y', strtotime($d['created_at'])) . ': ' . donation_status($d['status'])[0]
@@ -488,9 +488,9 @@ function assistant_reply(PDO $pdo, string $message, int $churchId, array $who): 
                 $sch = $stmt->fetch();
                 $note = '';
                 if ($sch && $t === 'baptism') {
-                    $note = "\n**$name's baptism notes:**" . ($sch['line_date'] ? "\n• Baptism: {$sch['line_date']}" : '') . ($sch['line_brief'] ? "\n• Godparent briefing: {$sch['line_brief']}" : '') . ($sch['line_close'] ? "\n• Registration deadline: {$sch['line_close']}" : '');
-                } elseif ($sch && $t === 'anointing' && $sch['line_date']) {
-                    $note = "\nFor an after-hours emergency (danger of death) please call **{$sch['line_date']}** straight away.";
+                    $note = "\n**$name's baptism notes:**" . ($sch['line_date'] ? "\n• Baptism: " . date('l, j F Y', strtotime($sch['line_date'])) : '') . ($sch['line_brief'] ? "\n• Godparent briefing: {$sch['line_brief']}" : '') . ($sch['line_close'] ? "\n• Registration deadline: {$sch['line_close']}" : '');
+                } elseif ($sch && $t === 'anointing' && $sch['line_close']) {
+                    $note = "\nFor an after-hours emergency (danger of death) please call **{$sch['line_close']}** straight away.";
                 }
                 // Whether this church is taking applications right now (set on Forms & notes).
                 $intake = $church ? sx_intake($pdo, $churchId, $t) : ['open' => true, 'until' => null, 'why' => null];
@@ -504,7 +504,7 @@ function assistant_reply(PDO $pdo, string $message, int $churchId, array $who): 
                 break;
 
             case 'confession':
-                $stmt = $pdo->prepare("SELECT slot_date, TIME_FORMAT(slot_time, '%H:%i') t FROM confession_slots WHERE church_id = ? AND slot_date >= CURDATE() ORDER BY slot_date, slot_time LIMIT 3");
+                $stmt = $pdo->prepare("SELECT slot_date, TIME_FORMAT(slot_time, '%H:%i') t FROM confession_slot WHERE church_id = ? AND slot_date >= CURDATE() ORDER BY slot_date, slot_time LIMIT 3");
                 $stmt->execute([$churchId]);
                 $slots = $stmt->fetchAll();
                 $text = "You can book **Confession** online: pick a day and a time and confirm.";
@@ -620,14 +620,14 @@ function assistant_reply(PDO $pdo, string $message, int $churchId, array $who): 
                 break;
 
             case 'announcements':
-                $stmt = $pdo->prepare('SELECT title, publish_date FROM announcements WHERE church_id = ? AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE()) ORDER BY is_pinned DESC, publish_date DESC LIMIT 3');
+                $stmt = $pdo->prepare("SELECT title, publish_date FROM announcement_bulletin WHERE church_id = ? AND post_type = 'announcement' AND publish_date <= CURDATE() AND (expires_date IS NULL OR expires_date >= CURDATE()) ORDER BY is_pinned DESC, publish_date DESC LIMIT 3");
                 $stmt->execute([$churchId]);
                 $an = $stmt->fetchAll();
                 $add($an ? "Latest from **$name**:\n" . implode("\n", array_map(fn($a) => '• ' . $a['title'] . ' (' . date('j M Y', strtotime($a['publish_date'])) . ')', $an)) : "There are no current announcements for **$name**.", [['Announcements & Bulletins', 'announcements.php']]);
                 break;
 
             case 'bulletins':
-                $stmt = $pdo->prepare('SELECT title, language, bulletin_date FROM bulletins WHERE church_id = ? ORDER BY bulletin_date DESC, bulletin_id DESC LIMIT 3');
+                $stmt = $pdo->prepare("SELECT title, language, publish_date AS bulletin_date FROM announcement_bulletin WHERE church_id = ? AND post_type = 'bulletin' ORDER BY publish_date DESC, post_id DESC LIMIT 3");
                 $stmt->execute([$churchId]);
                 $bl = $stmt->fetchAll();
                 $add($bl
@@ -687,8 +687,7 @@ function assistant_reply(PDO $pdo, string $message, int $churchId, array $who): 
                 break;
 
             case 'stats':
-                $rows = [];
-                try { $rows = $pdo->query('SELECT stat_label, stat_value FROM site_stats ORDER BY sort_order')->fetchAll(); } catch (PDOException $ex) { /* table not created yet */ }
+                $rows = site_stats();
                 $add($rows
                     ? "The Archdiocese of Kota Kinabalu at a glance:\n" . implode("\n", array_map(fn($r) => '• **' . $r['stat_label'] . ':** ' . number_format((int)$r['stat_value']), $rows)) . "\nThese are the figures shown on the home page."
                     : 'The portal does not have the Archdiocese\'s figures yet.',

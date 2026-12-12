@@ -1,6 +1,7 @@
 <?php
 // AI help for the church admin, answered as JSON (see includes/admin_ai.php):
 //   POST action=week   church=<id>                                   -> the pastoral care briefing
+//   POST action=dashboard church=<id> [fresh=1]                      -> today's briefing on the dashboard (includes/dash_insights.php)
 //   POST action=reply  kind=pastoral|sacrament id=<id> intent=... gist=  -> a suggested note for the parishioner
 // Church Admins only (the Super Admin views but does not answer requests), and only for their own church.
 session_start();
@@ -29,6 +30,16 @@ if ($action === 'week') {
     if (!can_manage_church($pdo, $churchId)) out(['error' => 'You cannot view this church.']);
     $name = (string)$pdo->query('SELECT church_name FROM church_info WHERE church_info_id = ' . $churchId)->fetchColumn();
     out(admin_ai_pastoral_week($pdo, $churchId, $name));
+}
+
+if ($action === 'dashboard') {
+    // Today's briefing on the Church Admin dashboard: totals only (includes/dash_insights.php)
+    require_once __DIR__ . '/includes/dash_insights.php';
+    $churchId = (int)($_POST['church'] ?? 0);   // 0 = every church: the Super Admin's archdiocese view
+    if ($churchId ? !can_manage_church($pdo, $churchId) : $role !== 'super_admin') out(['error' => 'You cannot view this church.']);
+    $name = $churchId ? (string)$pdo->query('SELECT church_name FROM church_info WHERE church_info_id = ' . $churchId)->fetchColumn() : 'All churches of the Archdiocese of Kota Kinabalu';
+    $facts = dash_facts($pdo, $churchId, an_data($pdo, $churchId ?: null, 12));
+    out(dash_briefing($churchId, $name, $facts, !empty($_POST['fresh']) ? 'fresh' : 'ask'));
 }
 
 if ($action === 'reply') {

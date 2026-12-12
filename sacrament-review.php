@@ -290,15 +290,37 @@ if (($_GET['export'] ?? '') === 'csv') {
 
 $tiles = ['submitted' => ['Submitted', 't-blue'], 'verifying' => ['Verification', 't-yellow'], 'review' => ['Under Review', 't-lilac'], 'approved' => ['Approved', 't-green'], 'rejected' => ['Rejected', 't-red']];
 
+// Per sacrament (for the chips), and the oldest application still waiting for the first look.
+$stmt = $pdo->prepare('SELECT a.sacrament, COUNT(*) FROM sacrament_applications a WHERE ' . implode(' AND ', $base) . ' GROUP BY a.sacrament');
+$stmt->execute($baseParams);
+$bySac = array_map('intval', array_column($stmt->fetchAll(PDO::FETCH_NUM), 1, 0));
+$stmt = $pdo->prepare('SELECT a.application_id, COALESCE(a.submitted_at, a.created_at) AS sent FROM sacrament_applications a WHERE ' . implode(' AND ', $base) . " AND a.status = 'submitted' ORDER BY sent ASC LIMIT 1");
+$stmt->execute($baseParams);
+$oldest = $stmt->fetch() ?: null;
+$inProgress = $counts['submitted'] + $counts['verifying'] + $counts['review'];
+$allCount = array_sum($counts);
+$daysAgo = fn(string $ts) => max(0, (int)floor((strtotime('today') - strtotime(date('Y-m-d', strtotime($ts)))) / 86400));
+$ago = fn(int $d) => $d === 0 ? 'today' : ($d === 1 ? 'yesterday' : $d . ' days ago');
+$url = fn(array $set) => 'sacrament-review.php?' . http_build_query(array_filter(array_merge(['church' => $isSuper ? $churchId : '', 'sacrament' => $fSac, 'status' => $fStatus, 'q' => $q], $set), fn($v) => $v !== '' && $v !== null));
+$stepOf = ['submitted' => 1, 'verifying' => 2, 'review' => 3, 'approved' => 4, 'rejected' => 4];
+
 $pageTitle = 'Sacraments';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="sx-page sr-page">
+<main class="sx-page sr-page srx">
     <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading">
-        <h1>Sacraments</h1>
-        <?php if (!$isSuper): ?><p><?= e($church['church_name']) ?></p><?php endif; ?>
+    <header class="rgx-head srx-head">
+        <span class="srx-head-ico" aria-hidden="true"><?= sx_icon('droplet', 26) ?></span>
+        <div class="rgx-title">
+            <span class="rgx-kicker">Sacraments &middot; Applications</span>
+            <h1>Sacrament applications</h1>
+            <p class="rgx-facts"><span><?= sx_icon('church', 14) ?> <?= e($church['church_name']) ?></span><span><?= sx_icon('file', 14) ?> <?= $allCount ?> application<?= $allCount === 1 ? '' : 's' ?> &middot; <?= $inProgress ?> in progress</span></p>
+        </div>
+        <div class="srx-head-tools">
+            <?php report_tools(report_csv_url(), 'Print the application list'); ?>
+            <?php if (!$isSuper): ?><a class="srx-new" href="sacrament-review.php?new=1"><?= sx_icon('plus', 15) ?> New registration</a><?php endif; ?>
+        </div>
     </header>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
 
@@ -312,29 +334,51 @@ include __DIR__ . '/includes/header.php';
         </form>
     <?php endif; ?>
 
-    <div class="sr-tiles">
-        <?php foreach ($tiles as $st => [$label, $cls]): ?>
-            <a class="sr-tile <?= $cls ?>" href="sacrament-review.php?<?= e(http_build_query(array_filter(['church' => $isSuper ? $churchId : '', 'status' => $st]))) ?>"><b><?= $counts[$st] ?></b><span><?= e($label) ?></span></a>
-        <?php endforeach; ?>
-    </div>
+    <?php if ($counts['submitted'] && !$isSuper): $od = $oldest ? $daysAgo($oldest['sent']) : 0; ?>
+        <section class="srx-alert" aria-label="Needs your action">
+            <span class="srx-alert-ico" aria-hidden="true"><?= sx_icon('clock', 20) ?></span>
+            <div>
+                <b><?= $counts['submitted'] ?> new application<?= $counts['submitted'] === 1 ? '' : 's' ?> waiting for you</b>
+                <span><?= $oldest ? 'The oldest was sent ' . $ago($od) . '.' : '' ?> Open it to check the details and documents.</span>
+            </div>
+            <?php if ($oldest): ?><a class="srx-alert-go" href="sacrament-review.php?id=<?= (int)$oldest['application_id'] ?>">Review the oldest &rarr;</a><?php endif; ?>
+        </section>
+    <?php endif; ?>
 
-    <form method="get" class="sr-filter" role="search">
+    <!-- The steps every application goes through; each is a filter -->
+    <nav class="srx-flow" aria-label="Filter by status">
+        <a class="srx-step is-all<?= $fStatus === '' ? ' is-on' : '' ?>" href="<?= e($url(['status' => ''])) ?>"<?= $fStatus === '' ? ' aria-current="true"' : '' ?>><b><?= $allCount ?></b><span>All</span></a>
+        <?php $i = 0; foreach ($tiles as $st => [$label, $cls]): $i++; ?>
+            <?php if ($st !== 'rejected'): ?><span class="srx-arrow" aria-hidden="true"><?= sx_icon('right', 14) ?></span><?php else: ?><span class="srx-or" aria-hidden="true">or</span><?php endif; ?>
+            <a class="srx-step <?= $cls ?><?= $fStatus === $st ? ' is-on' : '' ?><?= $counts[$st] ? ' has-n' : '' ?>" href="<?= e($url(['status' => $st])) ?>"<?= $fStatus === $st ? ' aria-current="true"' : '' ?>>
+                <b><?= $counts[$st] ?></b><span><?= $st === 'rejected' || $st === 'approved' ? '' : '<i>' . $i . '</i> ' ?><?= e($label) ?></span>
+            </a>
+        <?php endforeach; ?>
+    </nav>
+
+    <form method="get" class="srx-bar" role="search">
         <?php if ($isSuper): ?><input type="hidden" name="church" value="<?= $churchId ?>"><?php endif; ?>
-        <select name="sacrament" aria-label="Sacrament" onchange="this.form.submit()">
-            <option value="">All Sacraments</option>
-            <?php foreach ($FORMS as $k => $s): ?><option value="<?= e($k) ?>" <?= $fSac === $k ? 'selected' : '' ?>><?= e($s[0]) ?></option><?php endforeach; ?>
-        </select>
-        <select name="status" aria-label="Status" onchange="this.form.submit()">
-            <option value="">All Statuses</option>
-            <?php foreach ($tiles as $st => [$label]): ?><option value="<?= $st ?>" <?= $fStatus === $st ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
-        </select>
-        <label class="sr-search"><?= sx_icon('search', 15) ?><input type="search" name="q" value="<?= e($q) ?>" placeholder="Search name or App ID..." aria-label="Search name or App ID"></label>
-        <span class="sr-spacer"></span>
-        <?php report_tools(report_csv_url(), 'Print the application list'); ?>
-        <?php if (!$isSuper): ?>
-            <a class="sr-new" href="sacrament-review.php?new=1"><?= sx_icon('plus', 15) ?> New Registration</a>
-        <?php endif; ?>
+        <?php if ($fStatus !== ''): ?><input type="hidden" name="status" value="<?= e($fStatus) ?>"><?php endif; ?>
+        <div class="srx-chips" role="group" aria-label="Sacrament">
+            <a href="<?= e($url(['sacrament' => ''])) ?>" class="<?= $fSac === '' ? 'is-on' : '' ?>">All sacraments</a>
+            <?php foreach ($FORMS as $k => $s): if (empty($bySac[$k]) && $fSac !== $k) continue; ?>
+                <a href="<?= e($url(['sacrament' => $k])) ?>" class="s-<?= e($k) ?><?= $fSac === $k ? ' is-on' : '' ?>"><?= sx_icon($s[1], 14) ?> <?= e($s[0]) ?> <span><?= (int)($bySac[$k] ?? 0) ?></span></a>
+            <?php endforeach; ?>
+        </div>
+        <?php if ($fSac !== ''): ?><input type="hidden" name="sacrament" value="<?= e($fSac) ?>"><?php endif; ?>
+        <label class="rgx-find srx-find"><?= sx_icon('search', 15) ?><input type="search" name="q" value="<?= e($q) ?>" placeholder="Search name, email or APP-00012" aria-label="Search name, email or application number"></label>
+        <noscript><button type="submit" class="btn-new">Search</button></noscript>
     </form>
+
+    <?php if ($fStatus !== '' || $fSac !== '' || $q !== ''): ?>
+        <p class="srx-active">
+            Showing <b><?= count($rows) ?></b> of <?= $allCount ?>:
+            <?php if ($fStatus !== ''): ?><a href="<?= e($url(['status' => ''])) ?>" aria-label="Remove the status filter"><?= e($tiles[$fStatus][0]) ?> &times;</a><?php endif; ?>
+            <?php if ($fSac !== ''): ?><a href="<?= e($url(['sacrament' => ''])) ?>" aria-label="Remove the sacrament filter"><?= e($FORMS[$fSac][0]) ?> &times;</a><?php endif; ?>
+            <?php if ($q !== ''): ?><a href="<?= e($url(['q' => ''])) ?>" aria-label="Clear the search">&ldquo;<?= e($q) ?>&rdquo; &times;</a><?php endif; ?>
+            <a class="srx-clear" href="<?= e($url(['status' => '', 'sacrament' => '', 'q' => ''])) ?>">Clear all</a>
+        </p>
+    <?php endif; ?>
 
     <?php print_heading('Sacrament Applications', $church['church_name'], [
         'Sacrament' => $fSac !== '' ? $FORMS[$fSac][0] : '', 'Status' => $fStatus !== '' ? $tiles[$fStatus][0] : '', 'Search' => $q,
@@ -342,36 +386,54 @@ include __DIR__ . '/includes/header.php';
     ]); ?>
 
     <?php if (!$rows): ?>
-        <p class="ann-empty"><?= ($fStatus || $fSac || $q) ? 'No applications match those filters.' : 'No applications yet.' ?></p>
+        <div class="cpx-empty srx-empty">
+            <?= sx_icon(($fStatus || $fSac || $q) ? 'search' : 'file', 20) ?>
+            <span><?= ($fStatus || $fSac || $q) ? 'No applications match those filters.' : 'No applications yet. When parishioners apply online, they appear here.' ?></span>
+        </div>
     <?php else: ?>
-        <div class="reg-table-wrap sr-table-wrap">
-            <table class="reg-table sr-table">
-                <thead><tr><th>App ID</th><th>Sacrament</th><th>Subject / Couple</th><th>Applicant</th><th>Status</th><th>Submitted</th><?php if (!$isSuper): ?><th>Actions</th><?php endif; ?></tr></thead>
+        <div class="srx-table-wrap">
+            <table class="srx-table">
+                <thead><tr><th>Application</th><th>For</th><th>Applicant</th><th>Progress</th><th>Sent</th><?php if (!$isSuper): ?><th><span class="sr-only">Actions</span></th><?php endif; ?></tr></thead>
                 <tbody>
                 <?php foreach ($rows as $r):
                     [$stLabel, $stClass] = sx_status($r['status']);
                     $d = json_decode((string)$r['details'], true) ?: [];
                     $subject = sx_subject($r['sacrament'], $d);
                     $link = 'sacrament-review.php?id=' . (int)$r['application_id'];
+                    $sent = $r['submitted_at'] ?: $r['created_at'];
+                    $days = $daysAgo($sent);
+                    $step = $stepOf[$r['status']] ?? 0;
+                    $isNew = $r['status'] === 'submitted';
+                    $sac = SACRAMENTS[$r['sacrament']] ?? [$r['sacrament'], 'file'];
                 ?>
-                    <tr<?= $r['status'] === 'submitted' ? ' class="needs-review"' : '' ?>>
-                        <td data-label="App ID"><a class="sr-id" href="<?= $link ?>"><?= e(sx_ref((int)$r['application_id'])) ?></a></td>
-                        <td data-label="Sacrament"><span class="sr-sac s-<?= e($r['sacrament']) ?>"><?= e(SACRAMENTS[$r['sacrament']][0] ?? $r['sacrament']) ?></span></td>
-                        <td data-label="Subject / Couple"><b><?= e($subject) ?: '&mdash;' ?></b></td>
-                        <td data-label="Applicant"><?= e($r['user_name']) ?><small><?= e($r['user_phone'] ?: $r['user_email']) ?></small></td>
-                        <td data-label="Status"><span class="sx-badge <?= $stClass ?>"><?= e($stLabel) ?></span><?= $r['status'] === 'submitted' ? '<span class="needs-review-tag">Needs review</span>' : '' ?></td>
-                        <td data-label="Submitted"><?= e(date('d M Y', strtotime($r['submitted_at'] ?: $r['created_at']))) ?></td>
+                    <tr class="<?= $isNew ? 'is-new' : '' ?> st-<?= e($r['status']) ?>" data-href="<?= $link ?>">
+                        <td data-label="Application">
+                            <span class="srx-app">
+                                <span class="srx-sac-ico s-<?= e($r['sacrament']) ?>" aria-hidden="true"><?= sx_icon($sac[1], 17) ?></span>
+                                <span><a class="srx-id" href="<?= $link ?>"><?= e(sx_ref((int)$r['application_id'])) ?></a><small><?= e($sac[0]) ?></small></span>
+                            </span>
+                        </td>
+                        <td data-label="For"><b class="srx-subject"><?= e($subject) ?: '&mdash;' ?></b></td>
+                        <td data-label="Applicant"><span class="srx-person"><?= e($r['user_name']) ?><small><?= e($r['user_phone'] ?: $r['user_email']) ?></small></span></td>
+                        <td data-label="Progress">
+                            <span class="sx-badge <?= $stClass ?>"><?= e($stLabel) ?></span>
+                            <span class="srx-dots<?= $r['status'] === 'rejected' ? ' is-no' : ($r['status'] === 'approved' ? ' is-ok' : '') ?>" aria-hidden="true"><?php for ($s = 1; $s <= 4; $s++): ?><i class="<?= $s <= $step ? 'is-done' : '' ?>"></i><?php endfor; ?></span>
+                        </td>
+                        <td data-label="Sent"><span class="srx-when"><?= e(date('j M Y', strtotime($sent))) ?><small class="<?= $isNew && $days >= 7 ? 'is-late' : '' ?>"><?= $isNew ? 'waiting ' . ($days === 0 ? 'since today' : $days . ' day' . ($days === 1 ? '' : 's')) : $ago($days) ?></small></span></td>
                         <?php if (!$isSuper): ?>
-                        <td data-label="Actions">
-                            <div class="sr-actions">
-                                <a class="sr-review" href="<?= $link ?>"><?= sx_icon('right', 12) ?> Review</a>
-                                <form method="post" action="sacrament-review.php" class="inline-form">
-                                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                                    <input type="hidden" name="action" value="delete">
-                                    <input type="hidden" name="id" value="<?= (int)$r['application_id'] ?>">
-                                    <button type="submit" class="sr-del" data-confirm="Delete <?= e(sx_ref((int)$r['application_id'])) ?> and its documents? This cannot be undone." aria-label="Delete <?= e(sx_ref((int)$r['application_id'])) ?>"><?= sx_icon('trash', 14) ?></button>
-                                </form>
-                            </div>
+                        <td data-label="Actions" class="srx-act">
+                            <a class="srx-open<?= $isNew ? ' is-main' : '' ?>" href="<?= $link ?>"><?= $isNew ? 'Review' : 'Open' ?> <?= sx_icon('right', 12) ?></a>
+                            <details class="srx-more">
+                                <summary aria-label="More actions for <?= e(sx_ref((int)$r['application_id'])) ?>"><?= sx_icon('dots', 16) ?></summary>
+                                <div class="srx-menu">
+                                    <form method="post" action="sacrament-review.php">
+                                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                                        <input type="hidden" name="action" value="delete">
+                                        <input type="hidden" name="id" value="<?= (int)$r['application_id'] ?>">
+                                        <button type="submit" data-confirm="Delete <?= e(sx_ref((int)$r['application_id'])) ?> and its documents? This cannot be undone."><?= sx_icon('trash', 14) ?> Delete application</button>
+                                    </form>
+                                </div>
+                            </details>
                         </td>
                         <?php endif; ?>
                     </tr>
@@ -379,6 +441,20 @@ include __DIR__ . '/includes/header.php';
                 </tbody>
             </table>
         </div>
+        <p class="srx-foot"><?= sx_icon('info', 13) ?> Each application moves through <b>Submitted &rarr; Verification &rarr; Under Review &rarr; Approved or Rejected</b>. Open one to move it to the next step; the parishioner is emailed each time.</p>
     <?php endif; ?>
 </main>
+<script>
+(function () {
+    // The whole row opens the application (links, buttons and the menu keep working on their own).
+    document.querySelectorAll('.srx-table tr[data-href]').forEach(function (tr) {
+        tr.addEventListener('click', function (e) { if (e.target.closest('a, button, summary, details, form')) return; location.href = tr.dataset.href; });
+    });
+    // Close an open "more" menu when clicking elsewhere.
+    document.addEventListener('click', function (e) { document.querySelectorAll('.srx-more[open]').forEach(function (d) { if (!d.contains(e.target)) d.open = false; }); });
+    // Searching: press Enter to search; clearing the box shows everything again.
+    var q = document.querySelector('.srx-find input');
+    if (q) q.addEventListener('search', function () { if (q.value === '') q.form.submit(); });
+})();
+</script>
 <?php include __DIR__ . '/includes/footer.php'; ?>

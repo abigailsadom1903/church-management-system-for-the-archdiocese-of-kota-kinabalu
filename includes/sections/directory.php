@@ -102,10 +102,16 @@ function dir_map_query(array $c): string
                     <button type="button" class="dir-chip" data-area="<?= dir_e($key) ?>" aria-pressed="false"><?= dir_e($g['name']) ?> <span class="dir-chip-n"><?= count($g['churches']) ?></span></button>
                 <?php endforeach; ?>
             </div>
-            <button type="button" id="dir-near-btn" class="dir-near-btn">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 12-9 12s-9-5-9-12a9 9 0 0 1 18 0Z"/><circle cx="12" cy="10" r="3"/></svg>
-                <span>Find Nearest Church</span>
-            </button>
+            <div class="dir-near-group">
+                <a class="dir-near-btn dir-mass-btn" href="mass-finder.php">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                    <span>Find a Mass near me</span>
+                </a>
+                <button type="button" id="dir-near-btn" class="dir-near-btn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 12-9 12s-9-5-9-12a9 9 0 0 1 18 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+                    <span>Find Nearest Church</span>
+                </button>
+            </div>
         </div>
         <p class="dir-near-status" id="dir-near-status" hidden></p>
     </div>

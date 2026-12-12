@@ -1,0 +1,3 @@
+# SQL files and seed scripts are run from the command line only (php database/..., mysql < database/...).
+# Never let a browser download the schema or run a seed script.
+Require all denied

@@ -49,13 +49,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors['form'] = 'Your session expired. Please try again.';
     } elseif ($action === 'delete_donation') {
         // The church is read from the record, never trusted from the form.
-        $stmt = $pdo->prepare('SELECT church_id, receipt_file FROM donations WHERE donation_id = ?');
+        $stmt = $pdo->prepare("SELECT church_id, receipt_file FROM financial_records WHERE record_id = ? AND record_type = 'donation'");
         $stmt->execute([(int)($_POST['id'] ?? 0)]);
         $row = $stmt->fetch();
         if (!$row || !can_manage_church($pdo, (int)$row['church_id'])) {
             $errors['form'] = 'You do not have permission to delete this donation.';
         } else {
-            $pdo->prepare('DELETE FROM donations WHERE donation_id = ?')->execute([(int)$_POST['id']]);
+            $pdo->prepare('DELETE FROM financial_records WHERE record_id = ?')->execute([(int)$_POST['id']]);
             delete_receipt_file($row['receipt_file']);
             $_SESSION['donation_flash'] = 'Donation deleted.';
             header('Location: donation-manage.php?church=' . (int)$row['church_id']);
@@ -104,10 +104,27 @@ $stmt = $pdo->prepare(
             COALESCE(SUM(status = 'approved'), 0) AS approved,
             COALESCE(SUM(status = 'rejected'), 0) AS rejected,
             COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS received
-       FROM donations WHERE church_id = ?"
+       FROM financial_records WHERE record_type = 'donation' AND church_id = ?"
 );
 $stmt->execute([$selectedId]);
 $stats = $stmt->fetch();
+
+// Insight: approved giving per month (last 6 months), this month vs last, by purpose, and the average gift.
+$from6 = date('Y-m-01', strtotime('first day of -5 months'));
+$stmt = $pdo->prepare("SELECT DATE_FORMAT(created_at, '%Y-%m') AS m, SUM(amount) AS total, COUNT(*) AS n FROM financial_records WHERE record_type = 'donation' AND church_id = ? AND status = 'approved' AND created_at >= ? GROUP BY m");
+$stmt->execute([$selectedId, $from6]);
+$byMonth = array_column($stmt->fetchAll(), null, 'm');
+$months = [];
+for ($i = 5; $i >= 0; $i--) { $m = date('Y-m', strtotime("first day of -$i months")); $months[$m] = (float)($byMonth[$m]['total'] ?? 0); }
+$thisMonth = $months[date('Y-m')];
+$lastMonth = $months[date('Y-m', strtotime('first day of -1 month'))];
+$monthChange = $lastMonth > 0 ? ($thisMonth - $lastMonth) / $lastMonth * 100 : null;
+$stmt = $pdo->prepare("SELECT purpose, SUM(amount) AS total, COUNT(*) AS n FROM financial_records WHERE record_type = 'donation' AND church_id = ? AND status = 'approved' GROUP BY purpose ORDER BY total DESC LIMIT 5");
+$stmt->execute([$selectedId]);
+$byPurpose = $stmt->fetchAll();
+$avgGift = (int)$stats['approved'] ? (float)$stats['received'] / (int)$stats['approved'] : 0;
+$decided = (int)$stats['approved'] + (int)$stats['rejected'];
+$approvalRate = $decided ? round((int)$stats['approved'] / $decided * 100) : null;
 
 const PER_PAGE = 15;
 $status = in_array($_GET['status'] ?? '', ['pending', 'approved', 'rejected'], true) ? $_GET['status'] : '';
@@ -115,9 +132,9 @@ $method = isset(DONATION_METHODS[$_GET['method'] ?? '']) ? $_GET['method'] : '';
 $q      = mb_substr(trim((string)($_GET['q'] ?? '')), 0, 100);
 $page   = max(1, (int)($_GET['page'] ?? 1));
 
-$where = ['church_id = ?']; $params = [$selectedId];
+$where = ["record_type = 'donation'", 'church_id = ?']; $params = [$selectedId];
 if ($status !== '') { $where[] = 'status = ?'; $params[] = $status; }
-if ($method !== '') { $where[] = 'method = ?'; $params[] = $method; }
+if ($method !== '') { $where[] = 'payment_method = ?'; $params[] = $method; }
 if ($q !== '') {
     $where[] = '(donor_name LIKE ? OR donor_email LIKE ? OR donor_phone LIKE ? OR purpose LIKE ?)';
     $like = '%' . addcslashes($q, '%_\\') . '%';
@@ -127,7 +144,7 @@ $whereSql = implode(' AND ', $where);
 
 // ---- Generate Report: every donation matching the filters (all pages), as a CSV ----
 if (($_GET['export'] ?? '') === 'csv') {
-    $stmt = $pdo->prepare("SELECT * FROM donations WHERE $whereSql ORDER BY created_at DESC, donation_id DESC");
+    $stmt = $pdo->prepare("SELECT *, record_id AS donation_id, payment_method AS method FROM financial_records WHERE $whereSql ORDER BY created_at DESC, record_id DESC");
     $stmt->execute($params);
     send_report('donations-' . $c['church_name'],
         ['Reference', 'Date', 'Donor', 'Email', 'Phone', 'Purpose', 'Method', 'Amount (RM)', 'Status', 'Reviewed', 'Church'],
@@ -137,12 +154,12 @@ if (($_GET['export'] ?? '') === 'csv') {
             $d['reviewed_at'] ? date('Y-m-d', strtotime($d['reviewed_at'])) : '', $c['church_name'],
         ], $stmt->fetchAll()));
 }
-$stmt = $pdo->prepare("SELECT COUNT(*) FROM donations WHERE $whereSql");
+$stmt = $pdo->prepare("SELECT COUNT(*) FROM financial_records WHERE $whereSql");
 $stmt->execute($params);
 $found = (int)$stmt->fetchColumn();
 $pages = print_all() ? 1 : max(1, (int)ceil($found / PER_PAGE));   // printing: every donation on one page
 $page = min($page, $pages);
-$stmt = $pdo->prepare("SELECT * FROM donations WHERE $whereSql ORDER BY (status = 'pending') DESC, created_at DESC, donation_id DESC" . (print_all() ? '' : ' LIMIT ' . PER_PAGE . ' OFFSET ' . (($page - 1) * PER_PAGE)));
+$stmt = $pdo->prepare("SELECT *, record_id AS donation_id, payment_method AS method FROM financial_records WHERE $whereSql ORDER BY (status = 'pending') DESC, created_at DESC, record_id DESC" . (print_all() ? '' : ' LIMIT ' . PER_PAGE . ' OFFSET ' . (($page - 1) * PER_PAGE)));
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
 
@@ -154,30 +171,16 @@ function manage_url(int $church, array $over = []): string
     return 'donation-manage.php?' . http_build_query($p, '', '&amp;');
 }
 
-$photoUrl = church_photo_url($c['church_photo']);
 $hasPay = $c['donation_bank_name'] && $c['donation_account_name'] && $c['donation_account_number'];
 $pageTitle = 'Donation and Offering';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="dm-page">
-    <?php back_button('donations.php?church=' . $selectedId, 'Back to Donation & Offering'); ?>
-    <header class="page-heading">
-        <h1>Donation and Offering</h1>
-        <p>Review and manage the donations made to your parish.</p>
-    </header>
+<main class="dm-page dmx">
+    <?php admin_hero('donations.php?church=' . $selectedId, 'Back to Donation & Offering', 'Giving · Donations & offerings', 'Donation and Offering', 'Review and manage the donations made to your parish.', (int)$selectedId); ?>
 
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
     <?php if (isset($errors['form'])): ?><div class="alert info-alert" role="alert"><?= e($errors['form']) ?></div><?php endif; ?>
-
-    <section class="info-hero dm-hero">
-        <div class="hero-photo">
-            <?php if ($photoUrl): ?><img src="<?= e($photoUrl) ?>" alt="<?= e($c['church_name']) ?>">
-            <?php else: ?><div class="info-photo-fallback" aria-hidden="true"><?= don_icon('church', 56) ?></div><?php endif; ?>
-        </div>
-        <h2><?= e($c['church_name']) ?></h2>
-        <p class="info-town"><?= e($c['church_location']) ?></p>
-    </section>
 
     <?php if ($isSuper): ?>
         <form method="get" action="donation-manage.php" class="info-select" id="church-form">
@@ -192,18 +195,77 @@ include __DIR__ . '/includes/header.php';
         </form>
     <?php endif; ?>
 
-    <div class="dm-links">
-        <a href="donations.php?church=<?= $selectedId ?>">View the public donation form</a>
-        <a href="collection-manage.php?church=<?= $selectedId ?>">Weekly collection</a>
-        <?php if ($isSuper): ?><a href="donation-report.php">Donation reports (all churches)</a><?php endif; ?>
+    <div class="dmx-links no-print">
+        <a href="donations.php?church=<?= $selectedId ?>" target="_blank" rel="noopener"><?= don_icon('eye', 15) ?> View the public donation form</a>
+        <a href="collection-manage.php?church=<?= $selectedId ?>"><?= don_icon('trend', 15) ?> Weekly collection</a>
+        <?php if ($isSuper): ?><a href="donation-report.php"><?= don_icon('file', 15) ?> Donation reports (all churches)</a><?php endif; ?>
+        <a href="#payment"><?= don_icon('settings', 15) ?> Payment details</a>
     </div>
 
-    <div class="dm-stats">
-        <div class="dm-stat"><span class="dm-stat-label">Total Donations <?= don_icon('heart', 16) ?></span><span class="dm-stat-num"><?= (int)$stats['total'] ?></span></div>
-        <div class="dm-stat"><span class="dm-stat-label">Pending Review <span class="c-amber"><?= don_icon('clock', 16) ?></span></span><span class="dm-stat-num"><?= (int)$stats['pending'] ?></span></div>
-        <div class="dm-stat"><span class="dm-stat-label">Approved <span class="c-green"><?= don_icon('check', 16) ?></span></span><span class="dm-stat-num"><?= (int)$stats['approved'] ?></span></div>
-        <div class="dm-stat"><span class="dm-stat-label">Rejected <span class="c-red"><?= don_icon('x', 16) ?></span></span><span class="dm-stat-num"><?= (int)$stats['rejected'] ?></span></div>
-        <div class="dm-stat"><span class="dm-stat-label">Total Received <?= don_icon('cash', 16) ?></span><span class="dm-stat-num is-money"><?= rm($stats['received']) ?></span></div>
+    <!-- Key figures -->
+    <section class="dmx-kpis" aria-label="Key figures">
+        <div class="dmx-kpi is-main">
+            <small>Received this month</small>
+            <b><?= rm($thisMonth) ?></b>
+            <span><?= e(date('F Y')) ?>
+                <?php if ($monthChange !== null): ?><em class="wcx-chg <?= abs($monthChange) < .05 ? 'is-flat' : ($monthChange > 0 ? 'is-up' : 'is-down') ?>"><?= abs($monthChange) < .05 ? 'Same as last month' : ($monthChange > 0 ? '▲ ' : '▼ ') . number_format(abs($monthChange), 1) . '% vs last month' ?></em>
+                <?php elseif ($lastMonth == 0 && $thisMonth > 0): ?><em class="wcx-chg is-up">New this month</em><?php endif; ?></span>
+        </div>
+        <?php if ((int)$stats['pending']): ?>
+            <a class="dmx-kpi is-alert" href="<?= manage_url($selectedId, ['status' => 'pending']) ?>">
+                <small>Needs review</small>
+                <b><?= (int)$stats['pending'] ?> <i><?= (int)$stats['pending'] === 1 ? 'donation' : 'donations' ?></i></b>
+                <span>Review now <?= don_icon('check', 13) ?></span>
+            </a>
+        <?php else: ?>
+            <div class="dmx-kpi is-calm">
+                <small>Needs review</small>
+                <b>All caught up</b>
+                <span><?= don_icon('check', 13) ?> No donations waiting</span>
+            </div>
+        <?php endif; ?>
+        <div class="dmx-kpi">
+            <small>Total received</small>
+            <b><?= rm($stats['received']) ?></b>
+            <span><?= (int)$stats['approved'] ?> approved<?= $approvalRate !== null ? ' · ' . $approvalRate . '% approval rate' : '' ?></span>
+        </div>
+        <div class="dmx-kpi">
+            <small>Average gift</small>
+            <b><?= $avgGift ? rm($avgGift) : '—' ?></b>
+            <span><?= (int)$stats['total'] ?> <?= (int)$stats['total'] === 1 ? 'donation' : 'donations' ?> in all</span>
+        </div>
+    </section>
+
+    <!-- Insight -->
+    <div class="dmx-insight">
+        <section class="dmx-card" aria-label="Approved giving in the last 6 months">
+            <h2>Last 6 months</h2>
+            <?php $peak = max($months) ?: 1; ?>
+            <div class="dmx-bars">
+                <?php foreach ($months as $m => $total): ?>
+                    <div class="dmx-bar<?= $m === date('Y-m') ? ' is-now' : '' ?>" title="<?= e(date('F Y', strtotime($m . '-01')) . ': ' . rm($total)) ?>">
+                        <span class="dmx-bar-v"><?= $total ? e(number_format($total, $total < 1000 ? 0 : 0)) : '' ?></span>
+                        <i style="height: <?= max(2, round($total / $peak * 100)) ?>%"></i>
+                        <span class="dmx-bar-m"><?= e(date('M', strtotime($m . '-01'))) ?></span>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+            <p class="dmx-foot">Approved donations, in RM.</p>
+        </section>
+        <section class="dmx-card" aria-label="Giving by purpose">
+            <h2>Giving by purpose</h2>
+            <?php if ($byPurpose): $top = (float)$byPurpose[0]['total'] ?: 1; $all = (float)$stats['received'] ?: 1; ?>
+                <ul class="dmx-purposes">
+                    <?php foreach ($byPurpose as $p): ?>
+                        <li>
+                            <span class="dmx-p-name"><?= e($p['purpose']) ?> <small><?= (int)$p['n'] ?> <?= (int)$p['n'] === 1 ? 'gift' : 'gifts' ?></small></span>
+                            <span class="dmx-p-amt"><?= rm($p['total']) ?> <small><?= round((float)$p['total'] / $all * 100) ?>%</small></span>
+                            <i class="dmx-p-bar"><i style="width: <?= round((float)$p['total'] / $top * 100) ?>%"></i></i>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php else: ?><p class="dmx-foot">No approved donations yet.</p><?php endif; ?>
+        </section>
     </div>
 
     <form method="get" action="donation-manage.php" class="dm-filters">
@@ -232,24 +294,25 @@ include __DIR__ . '/includes/header.php';
     <div class="dm-table-card">
         <div class="table-wrap">
             <table class="dm-table">
-                <thead><tr><th>Donor</th><th>Purpose</th><th>Method</th><th>Amount</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Donor</th><th>Purpose</th><th>Method</th><th class="is-num">Amount</th><th>Status</th><th>Date</th><th>Actions</th></tr></thead>
                 <tbody>
-                <?php foreach ($rows as $d): [$stLabel, $stClass, $stIcon] = donation_status($d['status']); ?>
+                <?php foreach ($rows as $d): [$stLabel, $stClass, $stIcon] = donation_status($d['status']);
+                    $np = preg_split('/\s+/', trim($d['donor_name'])); $ini = strtoupper(mb_substr($np[0] ?? '', 0, 1) . (count($np) > 1 ? mb_substr(end($np), 0, 1) : '')); ?>
                     <tr<?= $d['status'] === 'pending' ? ' class="needs-review"' : '' ?>>
-                        <td><span class="dn-name"><?= e($d['donor_name']) ?></span><span class="dn-sub"><?= e($d['donor_email']) ?></span><span class="dn-sub"><?= e($d['donor_phone']) ?></span></td>
-                        <td><?= e($d['purpose']) ?></td>
+                        <td><div class="dmx-donor"><span class="dmx-ini" aria-hidden="true"><?= e($ini) ?></span><div><span class="dn-name"><?= e($d['donor_name']) ?></span><span class="dn-sub"><?= e($d['donor_email']) ?></span><span class="dn-sub"><?= e($d['donor_phone']) ?></span></div></div></td>
+                        <td><span class="dmx-purpose"><?= e($d['purpose']) ?></span></td>
                         <td><span class="method-tag"><?= don_icon($d['method'] === 'qr' ? 'qr' : 'bank', 14) ?> <?= e(DONATION_METHOD_SHORT[$d['method']]) ?></span></td>
-                        <td class="dn-amount"><?= rm($d['amount']) ?></td>
+                        <td class="dn-amount is-num"><?= rm($d['amount']) ?></td>
                         <td>
                             <span class="st-badge <?= $stClass ?>"><?= don_icon($stIcon, 13) ?> <?= $stLabel ?></span><?= $d['status'] === 'pending' ? '<span class="needs-review-tag">Needs review</span>' : '' ?>
                             <?php if ($d['email_sent_at']): ?><span class="dn-sub dn-mail"><?= don_icon('mail', 12) ?> Email sent</span><?php endif; ?>
                         </td>
-                        <td class="dn-date"><?= e(date('j M Y', strtotime($d['created_at']))) ?></td>
+                        <td class="dn-date"><?= e(date('j M Y', strtotime($d['created_at']))) ?><span class="dn-sub dmx-ref"><?= e(donation_ref((int)$d['donation_id'])) ?></span></td>
                         <td>
                             <form method="post" action="donation-manage.php?church=<?= $selectedId ?>" class="dm-actions">
                                 <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
                                 <input type="hidden" name="id" value="<?= (int)$d['donation_id'] ?>">
-                                <a class="btn-review" href="donation-review.php?id=<?= (int)$d['donation_id'] ?>"><?= don_icon('eye', 14) ?> Review</a>
+                                <a class="btn-review<?= $d['status'] === 'pending' ? ' is-primary' : '' ?>" href="donation-review.php?id=<?= (int)$d['donation_id'] ?>"><?= don_icon('eye', 14) ?> <?= $d['status'] === 'pending' ? 'Review' : 'View' ?></a>
                                 <button type="submit" name="action" value="delete_donation" class="ico-btn sm danger" data-confirm="Delete this donation record and its receipt? This cannot be undone." title="Delete" aria-label="Delete donation <?= e(donation_ref((int)$d['donation_id'])) ?>"><?= don_icon('trash', 14) ?></button>
                             </form>
                         </td>

@@ -2,3 +2,13 @@
 <FilesMatch "^\.env.*$">
     Require all denied
 </FilesMatch>
+
+# Session cookies: not readable by JavaScript (HttpOnly), not sent on cross-site requests (SameSite=Lax),
+# and unknown session ids are refused instead of adopted (strict mode, stops session fixation).
+# Applies when PHP runs as an Apache module (XAMPP). On HTTPS hosting also add: php_flag session.cookie_secure on
+<IfModule php_module>
+    php_flag  session.cookie_httponly on
+    php_value session.cookie_samesite Lax
+    php_flag  session.use_strict_mode on
+    php_flag  session.use_only_cookies on
+</IfModule>

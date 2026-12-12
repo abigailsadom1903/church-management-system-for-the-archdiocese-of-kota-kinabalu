@@ -7,6 +7,7 @@ require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/sacrament_helpers.php';
 require __DIR__ . '/includes/sacrament_view.php';
 require __DIR__ . '/includes/pastoral_helpers.php';
+require __DIR__ . '/includes/priest_helpers.php';   // the visit's confirmed time
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -59,6 +60,24 @@ include __DIR__ . '/includes/header.php';
             </li>
         <?php endforeach; ?>
     </ol>
+
+    <?php // The visit's scheduling, as the requester may see it: the status and the confirmed time (never a priest's location,
+    // a decline reason or other bookings). Only for services that send a priest.
+    if (isset(PA_SERVICES[$req['service']]) && ($bk = pa_request_booking($pdo, (int)$req['request_id']))):
+        $bt = pa_time_text(strtotime($bk['starts_at']), strtotime($bk['ends_at']));
+        $visitDone = $bk['status'] === 'completed';
+        [$bTitle, $bText, $bCls] = match (true) {
+            $visitDone                                => ['Completed', 'The ' . strtolower(pa_service_label($req['service'])) . ' has taken place.', 'is-done'],
+            $bk['status'] === 'accepted'           => ['Confirmed', $bt . ($bk['priest_name'] ? ' with ' . $bk['priest_name'] : '') . '.', 'is-ok'],
+            $bk['status'] === 'proposed'           => ['Being confirmed', 'A priest has been asked for ' . $bt . '. We will confirm the time with you soon.', 'is-wait'],
+            $bk['status'] === 'needs_reassignment' => ['Being rescheduled', 'We are arranging another priest or time and will let you know.', 'is-flag'],
+            default                                => ['Being arranged', 'The parish office is arranging a priest.', 'is-wait'],
+        }; ?>
+        <section class="pa-requester <?= $bCls ?>" aria-label="Visit time">
+            <span class="pa-requester-ico" aria-hidden="true"><?= sx_icon($bCls === 'is-ok' || $bCls === 'is-done' ? 'check' : 'calendar', 22) ?></span>
+            <div><p class="pa-label">Priest visit &middot; <?= e($bTitle) ?></p><p class="pa-requester-t"><?= e($bText) ?></p></div>
+        </section>
+    <?php endif; ?>
 
     <div class="st-grid<?= $req['admin_note'] ? ' has-note' : '' ?>">
     <section class="st-summary" aria-label="Application summary">

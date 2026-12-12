@@ -7,6 +7,7 @@ require __DIR__ . '/includes/event_helpers.php';
 require __DIR__ . '/includes/catechesis_helpers.php';
 require __DIR__ . '/includes/report_tools.php';
 require __DIR__ . '/includes/user_mail.php';
+require __DIR__ . '/includes/catechesis_access.php';   // teacher counts and links
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -106,7 +107,7 @@ if ($program) {
             } elseif (!in_array($mark, ['present', 'absent', 'remove'], true)) {
                 $error = 'Choose Present or Absent.';
             } else {
-                $chk = $pdo->prepare('SELECT status FROM catechesis_attendance WHERE enrolment_id = ? AND session_date = ?');
+                $chk = $pdo->prepare("SELECT status FROM catechesis_attendance_records WHERE record_type = 'attendance' AND enrolment_id = ? AND session_date = ? AND person = 0");
                 $chk->execute([(int)$row['enrolment_id'], $day]);
                 if ($mark === 'present' && $chk->fetchColumn() !== 'present' && (int)$row['attendance'] >= (int)$program['total_sessions']) {
                     $error = 'This student has already attended all ' . (int)$program['total_sessions'] . ' lessons of the program.';
@@ -196,7 +197,7 @@ if ($program) {
             // only this program's active students, never ids taken on trust from the form
             $stmt = $pdo->prepare("SELECT en.enrolment_id, en.attendance, a.status AS marked
                                      FROM catechesis_enrolments en
-                                LEFT JOIN catechesis_attendance a ON a.enrolment_id = en.enrolment_id AND a.session_date = ?
+                                LEFT JOIN catechesis_attendance_records a ON a.record_type = 'attendance' AND a.enrolment_id = en.enrolment_id AND a.session_date = ? AND a.person = 0
                                     WHERE en.program_id = ? AND en.status = 'active'");
             $stmt->execute([$attendDate, $programId]);
             $sent = is_array($_POST['mark'] ?? null) ? $_POST['mark'] : [];
@@ -261,54 +262,74 @@ if ($program) {
     $pageTitle = 'Program Overview';
     $activeNav = 'services';
     include __DIR__ . '/includes/header.php';
+
+    // Figures for the summary strip
+    $byStatus = array_count_values(array_column($enrolments, 'status'));
+    $allPresent = $allAbsent = 0;
+    foreach ($enrolments as $r) {
+        [$p, $a] = cat_attendance_counts($attRows[(int)$r['enrolment_id']] ?? []);
+        $allPresent += $p + cat_undated($r, $p);
+        $allAbsent += $a;
+    }
+    $attRate = $allPresent + $allAbsent ? (int)round($allPresent / ($allPresent + $allAbsent) * 100) : null;
+    $nextLesson = cat_next_lesson($program);
+    $teachers = cat_teacher_counts($pdo, [$programId])[$programId] ?? 0;
+    $initials = fn(string $n) => mb_strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), array_slice(preg_split('/\s+/', trim($n)) ?: [], 0, 2))));
     ?>
-    <main class="sx-page cat-page cat-overview">
+    <main class="sx-page cat-page cat-overview cpx">
         <?php back_button('catechesis-manage.php' . ($isSuper ? '?church=' . $churchId : ''), 'Back to programs'); ?>
-        <div class="cat-ov-head">
-            <header class="page-heading">
-                <h1>Program Overview</h1>
-                <p class="cat-ov-title"><?= e($program['title']) ?><?= $program['term_label'] ? ' ' . e($program['term_label']) : '' ?></p>
-            </header>
-            <div class="cat-ov-tools">
-                <?php report_tools('catechesis-manage.php?program=' . $programId . '&export=1', 'Print the enrolment list'); ?>
-                <a class="cat-tool" href="catechesis-lessons.php?program=<?= $programId ?>"><?= cat_icon('book', 15) ?> Lesson Materials (<?= count($lessons) ?>)</a>
-                <?php if ($canEdit): ?><a class="cat-tool" href="catechesis-manage.php?program=<?= $programId ?>&amp;attend=1#attend"><?= cat_icon('check', 15) ?> Take Attendance</a> <a class="cat-tool" href="catechesis-manage.php?program=<?= $programId ?>&amp;broadcast=1#broadcast"><?= cat_icon('mail', 15) ?> Broadcast</a><?php endif; ?>
+        <header class="rgx-head cpx-head">
+            <span class="cpx-cover" style="<?= e(cat_cover_style($program)) ?>" aria-hidden="true"><?= cat_icon('book', 26) ?></span>
+            <div class="rgx-title">
+                <span class="rgx-kicker">Program overview &middot; <?= e($program['category']) ?></span>
+                <h1><?= e($program['title']) ?><?= $program['term_label'] ? ' <span class="cpx-term">' . e($program['term_label']) . '</span>' : '' ?></h1>
+                <p class="rgx-facts">
+                    <span><?= cat_icon('calendar', 14) ?> <?= e(cat_schedule_text($program)) ?></span>
+                    <?php if (!empty($program['location'])): ?><span><?= cat_icon('pin', 14) ?> <?= e($program['location']) ?></span><?php endif; ?>
+                    <span><?= cat_icon('book', 14) ?> <?= $total ?> lessons</span>
+                    <?php if (!empty($church['church_name'])): ?><span><?= cat_icon('users', 14) ?> <?= e($church['church_name']) ?></span><?php endif; ?>
+                </p>
             </div>
-        </div>
+            <div class="cpx-head-tools">
+                <?php if ($canEdit): ?>
+                    <nav class="rgx-links cax-links no-print" aria-label="Program actions">
+                        <a href="catechesis-manage.php?program=<?= $programId ?>&amp;broadcast=1#broadcast"><?= cat_icon('mail', 14) ?> Email students</a>
+                        <a href="catechesis-program-form.php?id=<?= $programId ?>"><?= cat_icon('pencil', 14) ?> Edit program</a>
+                    </nav>
+                <?php endif; ?>
+                <?php report_tools('catechesis-manage.php?program=' . $programId . '&export=1', 'Print the enrolment list'); ?>
+            </div>
+        </header>
+
+        <?php cat_admin_tabs($programId, 'overview', ['overview' => count($enrolments), 'lessons' => count($lessons), 'teachers' => $teachers]); ?>
+        <?php if (!$isSuper) cat_today_card(cat_today($pdo, $program), $program, $canEdit); ?>
 
         <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
         <?php if ($error): ?><div class="alert info-alert" role="alert"><?= e($error) ?></div><?php endif; ?>
         <?php print_heading('Enrolments: ' . $program['title'] . ($program['term_label'] ? ' ' . $program['term_label'] : ''), $church['church_name'] ?? '', ['Students' => (string)count($enrolments)]); ?>
 
-        <div class="cat-stats">
-            <div class="cat-stat"><small>Enrolled</small><b class="c-purple"><?= count($enrolments) ?></b></div>
-            <div class="cat-stat"><small>Avg. Progress</small><b><?= $avg ?>%</b></div>
-            <div class="cat-stat"><small>Active</small><b class="c-gold"><?= $activeCount ?></b></div>
+        <div class="cpx-kpis">
+            <div class="cpx-kpi">
+                <small>Students</small>
+                <b><?= count($enrolments) ?></b>
+                <span><?= (int)($byStatus['active'] ?? 0) ?> active &middot; <?= (int)($byStatus['completed'] ?? 0) ?> completed<?= !empty($byStatus['dropped']) ? ' &middot; ' . (int)$byStatus['dropped'] . ' dropped' : '' ?></span>
+            </div>
+            <div class="cpx-kpi">
+                <small>Average progress</small>
+                <b><?= $avg ?>%</b>
+                <span class="cpx-meter" role="img" aria-label="Average progress <?= $avg ?>%"><i style="width: <?= $avg ?>%"></i></span>
+            </div>
+            <div class="cpx-kpi">
+                <small>Attendance</small>
+                <b><?= $attRate === null ? '&mdash;' : $attRate . '%' ?></b>
+                <span><?= $allPresent ?> present &middot; <?= $allAbsent ?> absent</span>
+            </div>
+            <a class="cpx-kpi is-link" href="catechesis-lessons.php?program=<?= $programId ?>">
+                <small>Lessons &amp; teachers</small>
+                <b><?= count($lessons) ?> <i>lessons</i></b>
+                <span><?= $teachers ?> teacher<?= $teachers === 1 ? '' : 's' ?> &middot; <?= $total ?> classes planned</span>
+            </a>
         </div>
-
-        <?php if ($canEdit): ?>
-            <section class="cat-notes" id="notes" aria-label="Program notes for parishioners">
-                <h2>Program Notes</h2>
-                <p class="cat-notes-hint">A short standing update shown to everyone enrolled &mdash; the next lesson's date, a venue change, anything they should know.</p>
-                <?php if ($notesError): ?><div class="alert info-alert" role="alert"><?= e($notesError) ?></div><?php endif; ?>
-                <form method="post" action="catechesis-manage.php?program=<?= $programId ?>">
-                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                    <input type="hidden" name="action" value="update_notes">
-                    <input type="hidden" name="program" value="<?= $programId ?>">
-                    <textarea name="notes" rows="3" maxlength="1000" placeholder="e.g. Next lesson moved to 4 October, same time and place."><?= e((string)$program['notes']) ?></textarea>
-                    <div class="cat-notes-row">
-                        <small><?= $program['notes_updated_at'] ? 'Last updated ' . e(date('j M Y, g:i a', strtotime($program['notes_updated_at']))) : 'Not set &mdash; nothing is shown to parishioners yet.' ?></small>
-                        <button type="submit" class="cat-tool">Save Note</button>
-                    </div>
-                </form>
-            </section>
-        <?php elseif ($program['notes']): ?>
-            <section class="cat-notes is-readonly" aria-label="Program notes for parishioners">
-                <h2>Program Notes</h2>
-                <p><?= nl2br(e($program['notes'])) ?></p>
-                <?php if ($program['notes_updated_at']): ?><small>Last updated <?= e(date('j M Y, g:i a', strtotime($program['notes_updated_at']))) ?></small><?php endif; ?>
-            </section>
-        <?php endif; ?>
 
         <?php if ($broadcast && $canEdit): $bcCount = count(array_unique(array_column(array_filter($enrolments, fn($r) => $r['status'] === 'active' && filter_var($r['user_email'], FILTER_VALIDATE_EMAIL)), 'user_email'))); ?>
             <form method="post" action="catechesis-manage.php?program=<?= $programId ?>#broadcast" class="cat-class cat-bc" id="broadcast">
@@ -384,71 +405,163 @@ if ($program) {
             </section>
         <?php endif; ?>
 
-        <h2 class="cat-heading is-left">Current Enrollments</h2>
-        <?php if (!$enrolments): ?>
-            <p class="ann-empty">Nobody has registered for this program yet.</p>
-        <?php endif; ?>
-        <div class="cat-enrols">
-            <?php foreach ($enrolments as $r):
-                $pct = cat_progress((int)$r['attendance'], $total, $r['status']);
-                [$stLabel, $stClass] = cat_status($r['status']);
-                $d = json_decode((string)$r['details'], true) ?: [];
-                $files = json_decode((string)$r['files'], true) ?: [];
-                $eid = (int)$r['enrolment_id'];
-            ?>
-                <article class="cat-enrol is-<?= e($r['status']) ?>" id="e<?= $eid ?>">
-                    <div class="cat-enrol-who">
-                        <h3><?= e($r['user_name']) ?> <span class="cat-status <?= $stClass ?>"><?= e($stLabel) ?></span></h3>
-                        <p><?= cat_icon('mail', 13) ?> <?= e($r['user_email']) ?></p>
-                        <p><?= cat_icon('calendar', 13) ?> Joined <?= e(date('M d, Y', strtotime($r['joined_at'] ?: $r['created_at']))) ?></p>
-                        <?php if ($lessons): ?><p><?= cat_icon('book', 13) ?> <?= count(array_intersect_key($lessonsDone[$eid] ?? [], array_flip(array_column($lessons, 'lesson_id')))) ?> of <?= count($lessons) ?> lessons done</p><?php endif; ?>
-                        <?php $links = []; foreach (cat_config()['docs'] as $key => $doc) if (!empty($files[$key]) && sx_doc_path($files[$key])) $links[] = '<a href="catechesis-file.php?id=' . $eid . '&amp;doc=' . e($key) . '" target="_blank" rel="noopener">' . e($doc[0]) . '</a>'; ?>
-                        <?php if ($links): ?><p class="cat-enrol-docs">Documents: <?= implode(' &middot; ', $links) ?></p><?php endif; ?>
-                    </div>
-                    <div class="cat-enrol-progress">
-                        <div class="cat-bar-label"><span>CURRICULUM PROGRESS</span><span><?= $pct ?>%</span></div>
-                        <div class="cat-bar" role="progressbar" aria-valuenow="<?= $pct ?>" aria-valuemin="0" aria-valuemax="100"><i style="width: <?= $pct ?>%"></i></div>
-                        <?php
-                        $marks = $attRows[$eid] ?? [];
-                        [$nPresent, $nAbsent] = cat_attendance_counts($marks);
-                        ?>
-                        <div class="cat-attend-row">
-                            <span>ATTENDANCE</span>
-                            <span class="cat-att-sum"><b class="is-present"><?= $nPresent + (int)$r['attendance_undated'] ?> present</b> &middot; <b class="is-absent"><?= $nAbsent ?> absent</b></span>
+        <div class="cpx-layout">
+            <div class="cpx-main">
+                <div class="cpx-bar">
+                    <h2>Students <span class="cpx-count"><?= count($enrolments) ?></span></h2>
+                    <?php if (count($enrolments) > 1): ?>
+                        <div class="cpx-filter no-print">
+                            <div class="rgx-seg" role="group" aria-label="Show students">
+                                <button type="button" class="is-on" data-show="all" aria-pressed="true">All <span><?= count($enrolments) ?></span></button>
+                                <?php foreach (['active' => 'Active', 'completed' => 'Completed', 'dropped' => 'Dropped'] as $st => $lab): if (empty($byStatus[$st])) continue; ?>
+                                    <button type="button" data-show="<?= $st ?>" aria-pressed="false"><?= $lab ?> <span><?= (int)$byStatus[$st] ?></span></button>
+                                <?php endforeach; ?>
+                            </div>
+                            <?php if (count($enrolments) > 4): ?>
+                                <label class="rgx-find"><?= cat_icon('eye', 15) ?><input type="search" id="cpx-find" placeholder="Find a student" aria-label="Find a student by name or email"></label>
+                            <?php endif; ?>
                         </div>
-                        <?php if ($canEdit): ?>
-                            <form method="post" action="catechesis-manage.php?program=<?= $programId ?>" class="cat-att-form">
-                                <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                                <input type="hidden" name="action" value="attendance">
-                                <input type="hidden" name="program" value="<?= $programId ?>">
-                                <input type="hidden" name="eid" value="<?= $eid ?>">
-                                <input type="date" name="date" value="<?= e(date('Y-m-d')) ?>" max="<?= e(date('Y-m-d')) ?>" aria-label="Lesson date for <?= e($r['user_name']) ?>" required>
-                                <button type="submit" name="mark" value="present" class="is-present"><?= cat_icon('check', 13) ?> Present</button>
-                                <button type="submit" name="mark" value="absent" class="is-absent">Absent</button>
-                            </form>
-                        <?php endif; ?>
-                        <?= cat_attendance_list($marks, (int)$r['attendance_undated'], !$canEdit ? null : fn(string $day) =>
-                            '<form method="post" action="catechesis-manage.php?program=' . $programId . '">'
-                            . '<input type="hidden" name="csrf" value="' . e($_SESSION['csrf']) . '"><input type="hidden" name="action" value="attendance">'
-                            . '<input type="hidden" name="program" value="' . $programId . '"><input type="hidden" name="eid" value="' . $eid . '">'
-                            . '<input type="hidden" name="date" value="' . e($day) . '">'
-                            . '<button type="submit" name="mark" value="remove" class="cat-att-del" aria-label="Remove the mark for ' . e(date('j M Y', strtotime($day))) . '" title="Remove">&times;</button></form>') ?>
-                    </div>
-                    <?php if ($canEdit): ?>
-                        <form method="post" action="catechesis-manage.php?program=<?= $programId ?>" class="cat-status-buttons">
-                            <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                            <input type="hidden" name="action" value="set_status">
-                            <input type="hidden" name="program" value="<?= $programId ?>">
-                            <input type="hidden" name="eid" value="<?= $eid ?>">
-                            <?php foreach (['active' => 'ACTIVE', 'completed' => 'COMPLETED', 'dropped' => 'DROPPED'] as $st => $lab): ?>
-                                <button type="submit" name="status" value="<?= $st ?>" class="<?= $r['status'] === $st ? 'is-on' : '' ?>"<?= $r['status'] === $st ? ' aria-pressed="true"' : '' ?>><?= $lab ?></button>
-                            <?php endforeach; ?>
-                        </form>
                     <?php endif; ?>
-                </article>
-            <?php endforeach; ?>
+                </div>
+                <?php if (!$enrolments): ?>
+                    <p class="cpx-empty"><?= cat_icon('users', 20) ?> Nobody has registered for this program yet.</p>
+                <?php endif; ?>
+                <p class="cpx-empty" id="cpx-none" hidden>No students match.</p>
+
+                <?php foreach ($enrolments as $r):
+                    $pct = cat_progress((int)$r['attendance'], $total, $r['status']);
+                    [$stLabel, $stClass] = cat_status($r['status']);
+                    $files = json_decode((string)$r['files'], true) ?: [];
+                    $eid = (int)$r['enrolment_id'];
+                    $marks = $attRows[$eid] ?? [];
+                    [$nPresent, $nAbsent] = cat_attendance_counts($marks);
+                    $undated = cat_undated($r, $nPresent);
+                    $presentAll = $nPresent + $undated;
+                    $links = [];
+                    foreach (cat_config()['docs'] as $key => $doc) if (!empty($files[$key]) && sx_doc_path($files[$key])) $links[] = '<a href="catechesis-file.php?id=' . $eid . '&amp;doc=' . e($key) . '" target="_blank" rel="noopener">' . cat_icon('file', 12) . ' ' . e($doc[0]) . '</a>';
+                ?>
+                    <article class="cpx-enrol is-<?= e($r['status']) ?>" id="e<?= $eid ?>" data-st="<?= e($r['status']) ?>" data-find="<?= e(mb_strtolower($r['user_name'] . ' ' . $r['user_email'])) ?>">
+                        <header class="cpx-enrol-head">
+                            <span class="cpx-av" aria-hidden="true"><?= e($initials($r['user_name'])) ?></span>
+                            <div class="cpx-who">
+                                <h3><?= e($r['user_name']) ?> <span class="cat-status <?= $stClass ?>"><?= e($stLabel) ?></span></h3>
+                                <p>
+                                    <span><?= cat_icon('mail', 12) ?> <?= e($r['user_email']) ?></span>
+                                    <span><?= cat_icon('calendar', 12) ?> Joined <?= e(date('j M Y', strtotime($r['joined_at'] ?: $r['created_at']))) ?></span>
+                                    <?php if ($lessons): ?><span><?= cat_icon('book', 12) ?> <?= count(array_intersect_key($lessonsDone[$eid] ?? [], array_flip(array_column($lessons, 'lesson_id')))) ?> of <?= count($lessons) ?> lessons read</span><?php endif; ?>
+                                </p>
+                            </div>
+                            <?php if ($canEdit): ?>
+                                <form method="post" action="catechesis-manage.php?program=<?= $programId ?>" class="cpx-status" aria-label="Status of <?= e($r['user_name']) ?>">
+                                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                                    <input type="hidden" name="action" value="set_status">
+                                    <input type="hidden" name="program" value="<?= $programId ?>">
+                                    <input type="hidden" name="eid" value="<?= $eid ?>">
+                                    <?php foreach (['active' => 'Active', 'completed' => 'Completed', 'dropped' => 'Dropped'] as $st => $lab): ?>
+                                        <button type="submit" name="status" value="<?= $st ?>" class="is-<?= $st ?><?= $r['status'] === $st ? ' is-on' : '' ?>" aria-pressed="<?= $r['status'] === $st ? 'true' : 'false' ?>"><?= $lab ?></button>
+                                    <?php endforeach; ?>
+                                </form>
+                            <?php endif; ?>
+                        </header>
+
+                        <div class="cpx-enrol-body">
+                            <div class="cpx-prog">
+                                <div class="cpx-prog-top"><span>Curriculum progress</span><b><?= $pct ?>%</b></div>
+                                <div class="cat-bar cpx-prog-bar" role="progressbar" aria-valuenow="<?= $pct ?>" aria-valuemin="0" aria-valuemax="100" aria-label="Curriculum progress"><i style="width: <?= $pct ?>%"></i></div>
+                                <small><?= (int)$r['attendance'] ?> of <?= $total ?> lessons attended</small>
+                            </div>
+                            <div class="cpx-att-sum">
+                                <span class="is-present"><?= cat_icon('check', 13) ?> <?= $presentAll ?> present</span>
+                                <span class="is-absent">&times; <?= $nAbsent ?> absent</span>
+                            </div>
+                        </div>
+                        <?php if ($links): ?><p class="cpx-docs"><span>Documents</span> <?= implode(' ', $links) ?></p><?php endif; ?>
+
+                        <details class="cpx-att">
+                            <summary><?= cat_icon('calendar', 14) ?> Attendance record<?= $canEdit ? ' &amp; mark a lesson' : '' ?> <small>(<?= count($marks) + ($undated ? 1 : 0) ?>)</small></summary>
+                            <div class="cpx-att-body">
+                                <?php if ($canEdit): ?>
+                                    <form method="post" action="catechesis-manage.php?program=<?= $programId ?>" class="cat-att-form">
+                                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                                        <input type="hidden" name="action" value="attendance">
+                                        <input type="hidden" name="program" value="<?= $programId ?>">
+                                        <input type="hidden" name="eid" value="<?= $eid ?>">
+                                        <input type="date" name="date" value="<?= e(date('Y-m-d')) ?>" max="<?= e(date('Y-m-d')) ?>" aria-label="Lesson date for <?= e($r['user_name']) ?>" required>
+                                        <button type="submit" name="mark" value="present" class="is-present"><?= cat_icon('check', 13) ?> Present</button>
+                                        <button type="submit" name="mark" value="absent" class="is-absent">Absent</button>
+                                    </form>
+                                <?php endif; ?>
+                                <?= cat_attendance_list($marks, $undated, !$canEdit ? null : fn(string $day) =>
+                                    '<form method="post" action="catechesis-manage.php?program=' . $programId . '">'
+                                    . '<input type="hidden" name="csrf" value="' . e($_SESSION['csrf']) . '"><input type="hidden" name="action" value="attendance">'
+                                    . '<input type="hidden" name="program" value="' . $programId . '"><input type="hidden" name="eid" value="' . $eid . '">'
+                                    . '<input type="hidden" name="date" value="' . e($day) . '">'
+                                    . '<button type="submit" name="mark" value="remove" class="cat-att-del" aria-label="Remove the mark for ' . e(date('j M Y', strtotime($day))) . '" title="Remove">&times;</button></form>') ?>
+                            </div>
+                        </details>
+                    </article>
+                <?php endforeach; ?>
+            </div>
+
+            <aside class="cpx-side">
+                <?php if ($canEdit): ?>
+                    <section class="cpx-notes" id="notes" aria-labelledby="cpx-notes-t">
+                        <h2 id="cpx-notes-t"><?= cat_icon('pencil', 15) ?> Program notes</h2>
+                        <p class="cpx-notes-hint">Shown to everyone enrolled: the next lesson&rsquo;s date, a venue change, anything they should know.</p>
+                        <?php if ($notesError): ?><div class="alert info-alert" role="alert"><?= e($notesError) ?></div><?php endif; ?>
+                        <form method="post" action="catechesis-manage.php?program=<?= $programId ?>">
+                            <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                            <input type="hidden" name="action" value="update_notes">
+                            <input type="hidden" name="program" value="<?= $programId ?>">
+                            <textarea name="notes" rows="5" maxlength="1000" placeholder="e.g. Next lesson moved to 4 October, same time and place."><?= e((string)$program['notes']) ?></textarea>
+                            <small class="cpx-notes-when"><?= $program['notes_updated_at'] ? 'Last updated ' . e(date('j M Y, g:i a', strtotime($program['notes_updated_at']))) : 'Not set yet. Nothing is shown to parishioners.' ?></small>
+                            <button type="submit" class="cpx-save"><?= cat_icon('check', 14) ?> Save note</button>
+                        </form>
+                    </section>
+                <?php elseif ($program['notes']): ?>
+                    <section class="cpx-notes is-readonly" aria-labelledby="cpx-notes-t">
+                        <h2 id="cpx-notes-t"><?= cat_icon('pencil', 15) ?> Program notes</h2>
+                        <p><?= nl2br(e($program['notes'])) ?></p>
+                        <?php if ($program['notes_updated_at']): ?><small class="cpx-notes-when">Last updated <?= e(date('j M Y, g:i a', strtotime($program['notes_updated_at']))) ?></small><?php endif; ?>
+                    </section>
+                <?php endif; ?>
+                <section class="cpx-help">
+                    <h3>How a class day works</h3>
+                    <ol>
+                        <li>On the day, press <b>Take attendance</b> in the card at the top.</li>
+                        <li>Tick each student, or <b>scan their QR pass</b>, then save.</li>
+                        <li>Made a mistake? Open the student&rsquo;s <b>attendance record</b> below to fix one date.</li>
+                    </ol>
+                </section>
+            </aside>
         </div>
     </main>
+    <script>
+    (function () {
+        // Show students by status, and find by name or email.
+        var cards = document.querySelectorAll('.cpx-enrol'), find = document.getElementById('cpx-find'), none = document.getElementById('cpx-none');
+        var show = 'all';
+        function apply() {
+            var q = find ? find.value.trim().toLowerCase() : '', n = 0;
+            cards.forEach(function (c) {
+                var on = (show === 'all' || c.dataset.st === show) && (!q || c.dataset.find.indexOf(q) !== -1);
+                c.hidden = !on; if (on) n++;
+            });
+            none.hidden = n > 0 || !cards.length;
+        }
+        document.querySelectorAll('.cpx-filter [data-show]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                show = b.dataset.show;
+                document.querySelectorAll('.cpx-filter [data-show]').forEach(function (x) { var on = x === b; x.classList.toggle('is-on', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+                apply();
+            });
+        });
+        if (find) find.addEventListener('input', apply);
+        // Opening a student from a link (#e12) shows their attendance record.
+        var hit = location.hash && document.querySelector('.cpx-enrol' + location.hash.replace(/[^#\w-]/g, ''));
+        if (hit) { var det = hit.querySelector('.cpx-att'); if (det) det.open = true; }
+    })();
+    </script>
     <?php
     include __DIR__ . '/includes/footer.php';
     exit;
@@ -497,6 +610,7 @@ if ($isAll) {
     $stmt->execute([$churchId]);
     $programs = $stmt->fetchAll();
     $totalEnrol = array_sum(array_column($programs, 'enrolled'));
+    $teacherCounts = cat_teacher_counts($pdo, array_column($programs, 'program_id'));
 }
 
 // ---- Generate Report: every enrolment of this church (or of every church) ----
@@ -524,8 +638,7 @@ $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
 <main class="sx-page cat-page">
-    <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading"><h1>Catechesis Management</h1><?php if (!$isSuper): ?><p><?= e($church['church_name']) ?></p><?php elseif ($isAll): ?><p>All churches &middot; statistics and reports</p><?php else: ?><p><?= e($church['church_name']) ?></p><?php endif; ?></header>
+    <?php admin_hero($dashboard, 'Back to dashboard', 'Faith formation · Catechesis', 'Catechesis Management', $isAll ? 'All churches &middot; statistics and reports.' : 'Programs, enrolments, teachers and attendance for your parish.', $isAll ? null : (int)$churchId); ?>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
 
     <?php if ($isSuper): ?>
@@ -545,51 +658,146 @@ include __DIR__ . '/includes/header.php';
     </div>
     <?php print_heading($isAll ? 'Catechesis: all churches' : 'Catechesis Programs', $isAll ? '' : $church['church_name']); ?>
 
-    <?php if ($isAll): ?>
-        <div class="cat-stats is-four">
-            <div class="cat-stat"><b class="c-purple"><?= (int)$totalPrograms ?></b><small>Total Programs</small></div>
-            <div class="cat-stat"><b class="c-purple"><?= (int)$totalEnrol ?></b><small>Total Enrollments</small></div>
-            <div class="cat-stat"><b class="c-gold"><?= (int)$overallActive ?></b><small>Active Students</small></div>
-            <div class="cat-stat"><b><?= $overallAvg ?>%</b><small>Avg. Progress</small></div>
+    <?php if ($isAll):
+        // Every program in the archdiocese, with what the Super Admin needs to follow it up.
+        $all = $pdo->query(
+            "SELECT p.*, c.church_name,
+                    (SELECT COUNT(*) FROM catechesis_enrolments en WHERE en.program_id = p.program_id AND en.status <> 'draft') AS enrolled,
+                    (SELECT COUNT(*) FROM catechesis_enrolments en WHERE en.program_id = p.program_id AND en.status = 'active') AS active_n
+               FROM catechesis_programs p JOIN church_info c ON c.church_info_id = p.church_id
+           ORDER BY c.church_name, p.title"
+        )->fetchAll();
+        $tCount = cat_teacher_counts($pdo, array_column($all, 'program_id'));
+        $att = [];
+        foreach ($pdo->query("SELECT en.program_id, SUM(a.status = 'present') AS p, SUM(a.status = 'absent') AS a
+                                FROM catechesis_attendance_records a JOIN catechesis_enrolments en ON en.enrolment_id = a.enrolment_id
+                               WHERE a.record_type = 'attendance' AND a.session_date >= CURDATE() - INTERVAL 12 MONTH GROUP BY en.program_id")->fetchAll() as $r) $att[(int)$r['program_id']] = $r;
+        $rateOf = fn(int $pid) => isset($att[$pid]) && ($att[$pid]['p'] + $att[$pid]['a']) ? (int)round($att[$pid]['p'] / ($att[$pid]['p'] + $att[$pid]['a']) * 100) : null;
+        $todayOf = [];
+        foreach ($all as $p) $todayOf[(int)$p['program_id']] = cat_today($pdo, $p);
+        $allP = array_sum(array_map(fn($r) => (int)$r['p'], $att)); $allA = array_sum(array_map(fn($r) => (int)$r['a'], $att));
+        $overallRate = $allP + $allA ? (int)round($allP / ($allP + $allA) * 100) : null;
+        $running = array_filter($byChurchStats, fn($s) => $s['programs'] > 0);
+        $notRunning = array_filter($byChurchStats, fn($s) => $s['programs'] === 0);
+
+        // Needs a look: the follow-ups a Super Admin can pass on to the parish
+        $look = [];
+        foreach ($all as $p) {
+            $pid = (int)$p['program_id']; $t = $todayOf[$pid]; $name = $p['title'] . ($p['term_label'] ? ' ' . $p['term_label'] : '');
+            if ($t['missed']) $look[] = ['warn', 'clock', $name . ': ' . count($t['missed']) . ' class date' . (count($t['missed']) === 1 ? '' : 's') . ' without attendance', $p['church_name'] . ' · last on ' . date('j M', strtotime($t['missed'][0]['session_date'])), $pid];
+            if (!($tCount[$pid] ?? 0) && (int)$p['active_n']) $look[] = ['info', 'users', $name . ': no teacher assigned', $p['church_name'] . ' · ' . (int)$p['active_n'] . ' active student' . ((int)$p['active_n'] === 1 ? '' : 's'), $pid];
+            if (!(int)$p['enrolled']) $look[] = ['info', 'users', $name . ': nobody has enrolled yet', $p['church_name'] . ' · ' . cat_schedule_text($p), $pid];
+        }
+    ?>
+        <div class="cpx-kpis cma-kpis">
+            <div class="cpx-kpi"><small>Parishes running catechesis</small><b><?= count($running) ?> <i>of <?= count($byChurchStats) ?></i></b><span class="cpx-meter"><i style="width: <?= count($byChurchStats) ? round(count($running) / count($byChurchStats) * 100) : 0 ?>%"></i></span></div>
+            <div class="cpx-kpi"><small>Programs</small><b><?= (int)$totalPrograms ?></b><span><?= count($catCounts) ?> categor<?= count($catCounts) === 1 ? 'y' : 'ies' ?></span></div>
+            <div class="cpx-kpi"><small>Students</small><b><?= (int)$overallActive ?> <i>active</i></b><span><?= (int)$totalEnrol ?> enrolled &middot; <?= $overallAvg ?>% average progress</span></div>
+            <div class="cpx-kpi"><small>Attendance</small><b><?= $overallRate === null ? '&mdash;' : $overallRate . '%' ?></b><span><?= $allP ?> present &middot; <?= $allA ?> absent (12 months)</span></div>
         </div>
 
-        <?php if ($catCounts): ?>
-            <h2 class="cat-heading is-left">Programs by Category</h2>
-            <ul class="cat-cat-bars">
-                <?php foreach ($catCounts as $cat => $n): ?>
-                    <li>
-                        <span class="cat-cat-name"><?= e($cat) ?></span>
-                        <span class="cat-cat-bar"><i style="width: <?= $totalPrograms ? round($n / $totalPrograms * 100) : 0 ?>%; background: <?= e(cat_gradient($cat)) ?>"></i></span>
-                        <span class="cat-cat-n"><?= (int)$n ?></span>
-                    </li>
-                <?php endforeach; ?>
-            </ul>
-        <?php endif; ?>
-
-        <h2 class="cat-heading is-left">By Parish</h2>
-        <?php if (!$totalPrograms): ?>
-            <p class="ann-empty">No catechesis programs have been created yet.</p>
-        <?php else: ?>
-            <div class="reg-table-wrap">
-                <table class="reg-table cat-report-table">
-                    <thead><tr><th>Church</th><th>Programs</th><th>Enrolled</th><th>Active</th><th>Avg. Progress</th><th>Action</th></tr></thead>
-                    <tbody>
-                    <?php foreach ($byChurchStats as $cid => $s):
-                        $avg = $s['progN'] ? (int)round($s['progSum'] / $s['progN']) : 0;
-                    ?>
-                        <tr>
-                            <td data-label="Church"><b><?= e($s['name']) ?></b></td>
-                            <td data-label="Programs"><?= (int)$s['programs'] ?></td>
-                            <td data-label="Enrolled"><?= (int)$s['enrolled'] ?></td>
-                            <td data-label="Active"><?= (int)$s['active'] ?></td>
-                            <td data-label="Avg. Progress"><?= $s['programs'] ? $avg . '%' : '&mdash;' ?></td>
-                            <td data-label="Action"><a class="sx-link" href="catechesis-manage.php?church=<?= $cid ?>">View</a></td>
-                        </tr>
+        <section class="ctx-card cma-look" aria-labelledby="cma-look-t">
+            <h2 id="cma-look-t"><?= cat_icon('check', 16) ?> Needs a look <span class="cpx-count"><?= count($look) ?></span></h2>
+            <?php if (!$look): ?>
+                <p class="dbx-todo-none"><?= dash_icon('trend-up', 15) ?> Every program has a teacher, students and attendance taken.</p>
+            <?php else: ?>
+                <ul class="dbx-todo">
+                    <?php foreach ($look as [$tone, $icon, $title, $text, $pid]): ?>
+                        <li class="is-<?= $tone ?>">
+                            <span class="dbx-todo-ico" aria-hidden="true"><?= cat_icon($icon, 17) ?></span>
+                            <span class="dbx-todo-t"><b><?= e($title) ?></b><small><?= e($text) ?></small></span>
+                            <a href="catechesis-manage.php?program=<?= $pid ?>">Open <span aria-hidden="true">&rarr;</span></a>
+                        </li>
                     <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        <?php endif; ?>
+                </ul>
+            <?php endif; ?>
+        </section>
+
+        <section class="ctx-card cma-programs" aria-labelledby="cma-prog-t">
+            <header class="adx-list-head cma-head">
+                <h2 id="cma-prog-t">All programs <span class="cpx-count"><?= count($all) ?></span></h2>
+                <div class="adx-tools">
+                    <?php if (count($catCounts) > 1): ?>
+                        <div class="rgx-seg cma-cats" role="group" aria-label="Category">
+                            <button type="button" class="is-on" data-cat="" aria-pressed="true">All</button>
+                            <?php foreach ($catCounts as $cat => $n): ?><button type="button" data-cat="<?= e($cat) ?>" aria-pressed="false"><?= e($cat) ?> <span><?= (int)$n ?></span></button><?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+                    <?php if (count($all) > 5): ?><label class="rgx-find"><?= cat_icon('eye', 15) ?><input type="search" id="cma-find" placeholder="Find a program or parish" aria-label="Find a program or parish"></label><?php endif; ?>
+                </div>
+            </header>
+            <?php if (!$all): ?>
+                <p class="cpx-empty">No catechesis programs have been created yet. Church Admins add them from their own Catechesis page.</p>
+            <?php else: ?>
+                <div class="ctx-table-wrap cma-table-wrap">
+                    <table class="ctx-table cma-table">
+                        <thead><tr><th>Program</th><th>Parish</th><th>Next class</th><th class="num">Students</th><th>Attendance</th><th class="num">Teachers</th><th><span class="sr-only">Open</span></th></tr></thead>
+                        <tbody>
+                        <?php foreach ($all as $p): $pid = (int)$p['program_id']; $t = $todayOf[$pid]; $rt = $rateOf($pid); $nT = $tCount[$pid] ?? 0; ?>
+                            <tr data-cat="<?= e($p['category']) ?>" data-find="<?= e(mb_strtolower($p['title'] . ' ' . $p['term_label'] . ' ' . $p['church_name'] . ' ' . $p['category'])) ?>">
+                                <td data-label="Program"><span class="cma-prog"><span class="cma-dot" style="background: <?= e(cat_gradient($p['category'])) ?>" aria-hidden="true"></span><span><b><?= e($p['title']) ?><?= $p['term_label'] ? ' ' . e($p['term_label']) : '' ?></b><small><?= e($p['category']) ?></small></span></span></td>
+                                <td data-label="Parish"><a class="cma-parish" href="catechesis-manage.php?church=<?= (int)$p['church_id'] ?>"><?= e($p['church_name']) ?></a></td>
+                                <td data-label="Next class">
+                                    <?php if ($t['kind'] === 'today' || $t['kind'] === 'start'): ?><span class="cma-when is-today">Today</span>
+                                    <?php else: ?><span class="cma-when"><?= e(date('D j M', strtotime($t['date']))) ?></span><?php endif; ?>
+                                    <?php if ($t['missed']): ?><small class="cma-miss"><?= count($t['missed']) ?> without attendance</small><?php endif; ?>
+                                </td>
+                                <td data-label="Students" class="num"><b><?= (int)$p['active_n'] ?></b><?= (int)$p['enrolled'] !== (int)$p['active_n'] ? ' <small class="muted">/ ' . (int)$p['enrolled'] . '</small>' : '' ?></td>
+                                <td data-label="Attendance"><?php if ($rt === null): ?><span class="muted">Not taken yet</span><?php else: ?><span class="ctx-rate<?= $rt < 75 ? ' is-low' : '' ?>"><span class="ctx-meter"><i style="width: <?= $rt ?>%"></i></span><b><?= $rt ?>%</b></span><?php endif; ?></td>
+                                <td data-label="Teachers" class="num"><?= $nT ? $nT : '<span class="cma-none">None</span>' ?></td>
+                                <td data-label="Open" class="srx-act"><a class="srx-open" href="catechesis-manage.php?program=<?= $pid ?>">Open <?= cat_icon('arrow', 12) ?></a></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="cpx-empty" id="cma-none" hidden>No programs match.</p>
+            <?php endif; ?>
+        </section>
+
+        <div class="cma-grid">
+            <?php if ($running): ?>
+                <section class="ctx-card" aria-labelledby="cma-par-t">
+                    <h2 class="cma-h2" id="cma-par-t"><?= cat_icon('users', 16) ?> Parishes running catechesis</h2>
+                    <ul class="cma-parishes">
+                        <?php foreach ($running as $cid => $s): $avgP = $s['progN'] ? (int)round($s['progSum'] / $s['progN']) : 0; ?>
+                            <li>
+                                <a href="catechesis-manage.php?church=<?= (int)$cid ?>"><b><?= e($s['name']) ?></b></a>
+                                <small><?= (int)$s['programs'] ?> program<?= $s['programs'] === 1 ? '' : 's' ?> &middot; <?= (int)$s['active'] ?> active of <?= (int)$s['enrolled'] ?> &middot; <?= $avgP ?>% progress</small>
+                                <span class="ctx-meter"><i style="width: <?= $avgP ?>%"></i></span>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                </section>
+            <?php endif; ?>
+            <?php if ($notRunning): ?>
+                <section class="ctx-card" aria-labelledby="cma-not-t">
+                    <h2 class="cma-h2" id="cma-not-t"><?= cat_icon('calendar', 16) ?> No catechesis yet <span class="cpx-count"><?= count($notRunning) ?></span></h2>
+                    <p class="adx-hint">These parishes have not added a program. Their Church Admin can add one from Catechesis &rarr; New program.</p>
+                    <p class="cma-chips">
+                        <?php foreach ($notRunning as $cid => $s): ?><a href="catechesis-manage.php?church=<?= (int)$cid ?>"><?= e($s['name']) ?></a><?php endforeach; ?>
+                    </p>
+                </section>
+            <?php endif; ?>
+        </div>
+        <script>
+        (function () {
+            var rows = document.querySelectorAll('.cma-table tbody tr'), find = document.getElementById('cma-find'), none = document.getElementById('cma-none'), cat = '';
+            function apply() {
+                var q = find ? find.value.trim().toLowerCase() : '', n = 0;
+                rows.forEach(function (r) { var ok = (!cat || r.dataset.cat === cat) && (!q || r.dataset.find.indexOf(q) !== -1); r.hidden = !ok; if (ok) n++; });
+                if (none) none.hidden = n > 0;
+            }
+            document.querySelectorAll('.cma-cats [data-cat]').forEach(function (b) {
+                b.addEventListener('click', function () {
+                    cat = b.dataset.cat;
+                    document.querySelectorAll('.cma-cats [data-cat]').forEach(function (x) { x.classList.toggle('is-on', x === b); x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+                    apply();
+                });
+            });
+            if (find) find.addEventListener('input', apply);
+        })();
+        </script>
     <?php else: ?>
     <div class="cat-stats is-two">
         <div class="cat-stat"><b class="c-purple"><?= count($programs) ?></b><small>Total Programs</small></div>
@@ -599,9 +807,38 @@ include __DIR__ . '/includes/header.php';
 
     <?php if (!$programs): ?>
         <p class="ann-empty">No catechesis programs yet.<?= $canEdit ? ' Use <b>New program</b> to add one.' : '' ?></p>
-    <?php else: ?>
+    <?php else:
+        // What each class needs today (class today, attendance missing...), for the cards and the "Today" strip.
+        $todayOf = [];
+        foreach ($programs as $p) $todayOf[(int)$p['program_id']] = cat_today($pdo, $p);
+        $needs = array_filter($programs, fn($p) => in_array($todayOf[(int)$p['program_id']]['kind'], ['today', 'start'], true) || $todayOf[(int)$p['program_id']]['missed']);
+    ?>
+        <?php if ($needs && $canEdit): ?>
+            <section class="cax-strip" aria-label="Classes that need you">
+                <h2><?= cat_icon('check', 16) ?> Needs you today</h2>
+                <ul>
+                    <?php foreach ($needs as $p): $t = $todayOf[(int)$p['program_id']]; $pid = (int)$p['program_id']; ?>
+                        <li>
+                            <span class="cax-strip-t"><b><?= e($p['title']) ?><?= $p['term_label'] ? ' ' . e($p['term_label']) : '' ?></b>
+                                <small><?php if ($t['kind'] === 'today'): ?>Class today &middot; <?= $t['marked'] ? $t['marked'] . ' of ' . $t['total'] . ' marked' : 'attendance not taken' ?><?php elseif ($t['kind'] === 'start'): ?>Class today &middot; not started yet<?php else: ?><?= count($t['missed']) ?> past class date<?= count($t['missed']) === 1 ? '' : 's' ?> without attendance<?php endif; ?></small></span>
+                            <?php if ($t['kind'] === 'today'): ?>
+                                <a class="ctx-btn is-main" href="catechesis-teach.php?program=<?= $pid ?>&amp;view=attend&amp;session=<?= (int)$t['session']['session_id'] ?>"><?= cat_icon('check', 14) ?> Take attendance</a>
+                            <?php elseif ($t['kind'] === 'start'): ?>
+                                <form method="post" action="catechesis-teach.php?program=<?= $pid ?>">
+                                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="session_add">
+                                    <input type="hidden" name="session_date" value="<?= e(date('Y-m-d')) ?>"><input type="hidden" name="then" value="attend">
+                                    <button type="submit" class="ctx-btn is-main"><?= cat_icon('check', 14) ?> Start &amp; take attendance</button>
+                                </form>
+                            <?php else: ?>
+                                <a class="ctx-btn" href="catechesis-teach.php?program=<?= $pid ?>&amp;view=attend&amp;session=<?= (int)$t['missed'][0]['session_id'] ?>">Catch up &rarr;</a>
+                            <?php endif; ?>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            </section>
+        <?php endif; ?>
         <div class="cat-grid">
-            <?php foreach ($programs as $p): ?>
+            <?php foreach ($programs as $p): $t = $todayOf[(int)$p['program_id']]; ?>
                 <article class="cat-card">
                     <div class="cat-card-img<?= cat_photo_url($p['photo'] ?? null) ? ' has-photo' : '' ?>" style="<?= e(cat_cover_style($p)) ?>"><span><?= e($p['category']) ?></span></div>
                     <div class="cat-card-body">
@@ -621,11 +858,19 @@ include __DIR__ . '/includes/header.php';
                         <ul class="cat-meta">
                             <li><?= cat_icon('calendar', 15) ?> <span><?= e(cat_schedule_text($p)) ?></span></li>
                             <?php if ($p['location']): ?><li><?= cat_icon('pin', 15) ?> <span><?= e($p['location']) ?></span></li><?php endif; ?>
-                            <li><?= cat_icon('users', 15) ?> <span><?= (int)$p['enrolled'] ?> enrolled</span></li>
+                            <li><?= cat_icon('users', 15) ?> <span><?= (int)$p['enrolled'] ?> enrolled &middot; <?= $nT = $teacherCounts[(int)$p['program_id']] ?? 0 ?> <?= $nT === 1 ? 'teacher' : 'teachers' ?></span></li>
                         </ul>
-                        <div class="cat-card-btns">
-                            <a class="cat-btn" href="catechesis-manage.php?program=<?= (int)$p['program_id'] ?>">View Enrolments</a>
-                            <a class="cat-btn is-alt" href="catechesis-lessons.php?program=<?= (int)$p['program_id'] ?>"><?= cat_icon('book', 15) ?> Lessons</a>
+                        <p class="cax-when is-<?= e($t['kind']) ?><?= $t['missed'] ? ' has-missed' : '' ?>">
+                            <?php if ($t['kind'] === 'today'): ?><?= cat_icon('check', 13) ?> Class today &middot; <?= $t['marked'] ? $t['marked'] . ' of ' . $t['total'] . ' marked' : 'attendance not taken'; ?>
+                            <?php elseif ($t['kind'] === 'start'): ?><?= cat_icon('check', 13) ?> Class today &middot; not started
+                            <?php elseif ($t['missed']): ?><?= cat_icon('clock', 13) ?> <?= count($t['missed']) ?> class date<?= count($t['missed']) === 1 ? '' : 's' ?> without attendance
+                            <?php else: ?><?= cat_icon('calendar', 13) ?> Next class <?= e(date('D j M', strtotime($t['date']))) ?><?php endif; ?>
+                        </p>
+                        <div class="cat-card-btns cax-card-btns">
+                            <a class="cat-btn" href="catechesis-manage.php?program=<?= (int)$p['program_id'] ?>">Open program &rarr;</a>
+                            <?php if ($canEdit && $t['kind'] === 'today'): ?>
+                                <a class="cat-btn is-alt" href="catechesis-teach.php?program=<?= (int)$p['program_id'] ?>&amp;view=attend&amp;session=<?= (int)$t['session']['session_id'] ?>"><?= cat_icon('check', 15) ?> Attendance</a>
+                            <?php endif; ?>
                         </div>
                     </div>
                 </article>

@@ -58,8 +58,8 @@ function render_user_overview(PDO $pdo): void
     }
 
     // ---- Donations I made while signed in ----
-    $dons = $all('SELECT donation_id id, amount, purpose, status, reject_reason, created_at, COALESCE(reviewed_at, created_at) at
-                    FROM donations WHERE donor_user_id = ? ORDER BY created_at DESC', [$uid]);
+    $dons = $all("SELECT record_id id, amount, purpose, status, reject_reason, created_at, COALESCE(reviewed_at, created_at) at
+                    FROM financial_records WHERE record_type = 'donation' AND donor_user_id = ? ORDER BY created_at DESC", [$uid]);
     $donCounts = ['approved' => 0, 'pending' => 0, 'rejected' => 0];
     $donYear = 0.0;
     foreach ($dons as $d) {
@@ -123,6 +123,56 @@ function render_user_overview(PDO $pdo): void
     $rows[] = ['href' => 'donations.php', 'icon' => 'heart', 'label' => 'Donations in ' . date('Y'), 'main' => 'RM ' . number_format($donYear, $donYear == floor($donYear) ? 0 : 2),
         'meta' => $donParts ? ucfirst(implode(', ', $donParts)) : ($dons ? 'Thank you for your giving' : 'No donations yet')];
 
+    // ---- My Managed Events: events I was made an organizer of (current and up to a week past) ----
+    $managed = [];
+    try {
+        require_once __DIR__ . '/../event_access.php';
+        $weekAgo = date('Y-m-d', strtotime('-7 days'));
+        $managed = array_slice(array_values(array_filter(ev_managed_events($pdo, $uid), fn($m) => $m['event_date'] >= $weekAgo)), 0, 5);
+        // Unread community-chat messages: events I organize, and events I registered for (from today on).
+        $chatUnread = ev_chat_unread($pdo, array_merge(array_column($managed, 'event_id'), array_column($events, 'event_id')), 'user', $uid);
+    } catch (Throwable $ex) {
+        $managed = [];
+        $chatUnread = [];
+    }
+    // ---- My Teaching Programs: catechesis programs I was assigned to (teacher / catechist / facilitator) ----
+    try {
+        require_once __DIR__ . '/../catechesis_access.php';
+        $teaching = cat_teaching_programs($pdo, $uid);
+    } catch (Throwable $ex) {
+        $teaching = [];
+    }
+    // ---- A priest's own assignments (only when this account is linked to a priest) ----
+    $priestMe = null;
+    $priestWaiting = 0;
+    $priestNext = null;
+    try {
+        require_once __DIR__ . '/../priest_helpers.php';
+        if ($priestMe = pa_my_priest($pdo)) {
+            $st = $pdo->prepare("SELECT status, service, starts_at, ends_at FROM priest_assignments WHERE priest_id = ? AND status IN ('proposed','accepted') AND ends_at > NOW() ORDER BY starts_at");
+            $st->execute([(int)$priestMe['priest_id']]);
+            foreach ($st->fetchAll() as $pa) {
+                if ($pa['status'] === 'proposed') $priestWaiting++;
+                elseif (!$priestNext) $priestNext = $pa;
+            }
+        }
+    } catch (Throwable $ex) {
+        $priestMe = null;
+    }
+    $regUnread = 0;
+    $regUnreadEvent = null;
+    foreach ($events as $ev) {
+        $n = $chatUnread[(int)$ev['event_id']] ?? 0;
+        if ($n) { $regUnread += $n; $regUnreadEvent ??= $ev; }
+    }
+    if ($regUnread) {
+        array_splice($rows, 1, 0, [[
+            'href' => 'event-chat.php?id=' . (int)$regUnreadEvent['event_id'], 'icon' => 'megaphone', 'label' => 'Event chat',
+            'main' => $regUnread . ' unread ' . ($regUnread === 1 ? 'message' : 'messages'),
+            'meta' => $regUnreadEvent['title'], 'side' => 'Open',
+        ]]);
+    }
+
     // status word colour for recent updates
     $toneOf = ['ok' => 'is-ok', 'pending' => 'is-wait', 'urgent' => 'is-no', 'muted' => 'is-muted'];
     ?>
@@ -137,6 +187,70 @@ function render_user_overview(PDO $pdo): void
                 Your <?= $h($alert['title']) ?> was <?= $h(strtolower($alert['status'])) ?>.
                 <?php if (!empty($alert['note'])): ?><span class="uo-meta">Reason given: <?= $h($alert['note']) ?></span><?php endif; ?>
             </a>
+        <?php endif; ?>
+        <?php if ($managed): ?>
+            <h3 class="uo-sub" id="uo-managed">My managed events</h3>
+            <ul class="uo-list uo-managed">
+                <?php foreach ($managed as $m): $mid = (int)$m['event_id']; $past = $m['event_date'] < $today; ?>
+                    <li>
+                        <a href="event-participants.php?id=<?= $mid ?>">
+                            <span class="uo-ico" aria-hidden="true"><?= dash_icon('users', 17) ?></span>
+                            <span class="uo-text">
+                                <span class="uo-label">Organizer<?= $past ? ' &middot; past' : '' ?></span>
+                                <span class="uo-title"><?= $h($m['title']) ?></span>
+                                <span class="uo-meta"><?= $h(date('D, j M', strtotime($m['event_date'])) . ', ' . event_time_text($m)) ?> &middot; <?= (int)$m['arrived'] ?>/<?= (int)$m['people'] ?> checked in</span>
+                            </span>
+                        </a>
+                        <span class="uo-org-links">
+                            <a href="event-participants.php?id=<?= $mid ?>">Participants</a>
+                            <?php if (!$past): ?><a href="event-participants.php?id=<?= $mid ?>#scan">Check-in</a><?php endif; ?>
+                            <?php $n = $chatUnread[$mid] ?? 0; ?>
+                            <a href="event-chat.php?id=<?= $mid ?>">Chat<?php if ($n): ?> <span class="chat-unread" aria-label="<?= $n ?> unread"><?= $n > 99 ? '99+' : $n ?></span><?php endif; ?></a>
+                        </span>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+        <?php endif; ?>
+        <?php if ($teaching): ?>
+            <h3 class="uo-sub" id="uo-teaching">My teaching programs</h3>
+            <ul class="uo-list uo-managed">
+                <?php foreach ($teaching as $t): $tp = (int)$t['program_id'];
+                    $nextDate = $t['upcoming'][0]['session_date'] ?? $t['next_scheduled']; ?>
+                    <li>
+                        <a href="catechesis-teach.php?program=<?= $tp ?>">
+                            <span class="uo-ico" aria-hidden="true"><?= dash_icon('cap', 17) ?></span>
+                            <span class="uo-text">
+                                <span class="uo-label"><?= $h(CAT_TEACHER_ROLES[$t['role_label']] ?? 'Teacher') ?> &middot; <?= $h($t['church_name']) ?></span>
+                                <span class="uo-title"><?= $h($t['title']) ?></span>
+                                <span class="uo-meta"><?= (int)$t['students'] ?> students &middot; next <?= $h(date('D j M', strtotime($nextDate))) ?><?= $t['rate'] !== null ? ' &middot; ' . (int)$t['rate'] . '% attendance' : '' ?></span>
+                            </span>
+                        </a>
+                        <span class="uo-org-links">
+                            <a href="catechesis-teach.php?program=<?= $tp ?>&amp;view=students">Students</a>
+                            <a href="catechesis-teach.php?program=<?= $tp ?>&amp;view=sessions">Sessions</a>
+                            <?php if ($t['can_manage_attendance']): ?><a href="catechesis-teach.php?program=<?= $tp ?>&amp;view=attend">Take attendance</a><?php endif; ?>
+                            <a href="catechesis-lessons.php?program=<?= $tp ?>">Lessons</a>
+                        </span>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+        <?php endif; ?>
+        <?php if ($priestMe): ?>
+            <h3 class="uo-sub" id="uo-priest">My priest assignments</h3>
+            <ul class="uo-list">
+                <li><a href="priest-portal.php">
+                    <span class="uo-ico" aria-hidden="true"><?= dash_icon('church', 17) ?></span>
+                    <span class="uo-text">
+                        <span class="uo-label"><?= $h($priestMe['church_name']) ?></span>
+                        <span class="uo-title"><?= $priestWaiting ? $priestWaiting . ' waiting for your reply' : 'No replies needed' ?></span>
+                        <span class="uo-meta"><?= $priestNext ? 'Next: ' . $h(pa_service_label($priestNext['service']) . ', ' . pa_time_text(strtotime($priestNext['starts_at']), strtotime($priestNext['ends_at']))) : 'No confirmed assignments coming up' ?></span>
+                    </span>
+                    <?php if ($priestWaiting): ?><span class="uo-side"><span class="chat-unread"><?= $priestWaiting ?></span></span><?php endif; ?>
+                </a></li>
+            </ul>
+        <?php endif; ?>
+        <?php if ($managed || $teaching || $priestMe): ?>
+            <h3 class="uo-sub">My account</h3>
         <?php endif; ?>
         <ul class="uo-list">
             <?php foreach ($rows as $r): ?>

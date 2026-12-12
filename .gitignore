@@ -49,3 +49,4 @@ uploads/church_gallery/*
 !uploads/church_gallery/.htaccess
 logs/calendar-summaries/
 logs/admin-ai/
+database/backup/

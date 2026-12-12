@@ -6,7 +6,7 @@ require __DIR__ . '/config/db.php';
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/donation_helpers.php';
 
-$stmt = $pdo->prepare('SELECT donation_id, church_id, receipt_file FROM donations WHERE donation_id = ?');
+$stmt = $pdo->prepare("SELECT record_id AS donation_id, church_id, receipt_file FROM financial_records WHERE record_id = ? AND record_type = 'donation'");
 $stmt->execute([(int)($_GET['id'] ?? 0)]);
 $row = $stmt->fetch();
 

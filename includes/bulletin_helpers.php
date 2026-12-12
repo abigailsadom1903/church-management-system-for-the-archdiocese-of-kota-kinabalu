@@ -1,7 +1,7 @@
 <?php
 // Bulletin Builder (bulletin-builder.php / bulletin-view.php): a weekly bulletin made from the parish's
 // announcements, the week's Masses and events, and a few notices. When it is published, what it shows is frozen
-// into bulletins.content (a JSON "snapshot"), so the archive stays the same when an announcement or event is
+// into announcement_bulletin.body (a JSON "snapshot"), so the archive stays the same when an announcement or event is
 // edited later. It is shown as a print-ready page; the browser's "Save as PDF" makes the PDF.
 require_once __DIR__ . '/event_helpers.php';
 
@@ -48,10 +48,10 @@ function bulletin_candidates(PDO $pdo, int $churchId, string $date): array
     $end = bulletin_week_end($date);
 
     $stmt = $pdo->prepare(
-        'SELECT announcement_id, title, body, category, is_urgent, is_pinned, publish_date, expires_date
-           FROM announcements
-          WHERE church_id = ? AND publish_date <= ? AND (expires_date IS NULL OR expires_date >= ?)
-       ORDER BY is_pinned DESC, is_urgent DESC, publish_date DESC, announcement_id DESC'
+        "SELECT post_id AS announcement_id, title, body, category, is_urgent, is_pinned, publish_date, expires_date
+           FROM announcement_bulletin
+          WHERE church_id = ? AND post_type = 'announcement' AND publish_date <= ? AND (expires_date IS NULL OR expires_date >= ?)
+       ORDER BY is_pinned DESC, is_urgent DESC, publish_date DESC, post_id DESC"
     );
     $stmt->execute([$churchId, $end, $date]);
     $announcements = [];

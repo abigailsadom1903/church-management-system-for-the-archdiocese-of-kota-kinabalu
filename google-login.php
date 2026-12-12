@@ -42,20 +42,11 @@ if (!$profile) {
     google_fail('We could not get your details from Google, or your Google email is not verified. Please try again.');
 }
 
-$stmt = $pdo->prepare('SELECT user_id, user_name, user_photo, google_sub FROM user WHERE google_sub = ?');
-$stmt->execute([$profile['sub']]);
-if ($user = $stmt->fetch()) {
-    google_sign_in($user);
-}
-
-$stmt = $pdo->prepare('SELECT user_id, user_name, user_photo, google_sub FROM user WHERE user_email = ?');
+// The account is found by its email address: Google has verified that the person owns it (google_fetch_profile()
+// refuses an unverified Google email), so it is the same proof as the code in our own verification email.
+$stmt = $pdo->prepare('SELECT user_id, user_name, user_photo FROM user WHERE user_email = ?');
 $stmt->execute([$profile['email']]);
 if ($user = $stmt->fetch()) {
-    if ($user['google_sub'] !== null && $user['google_sub'] !== $profile['sub']) {
-        google_fail('This email is already linked to a different Google account. Please sign in with your password.');
-    }
-    // Google has verified they own this email, so the Google account can be linked to it.
-    $pdo->prepare('UPDATE user SET google_sub = ? WHERE user_id = ?')->execute([$profile['sub'], (int)$user['user_id']]);
     google_sign_in($user);
 }
 

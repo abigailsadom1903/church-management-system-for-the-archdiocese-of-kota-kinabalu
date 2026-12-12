@@ -10,13 +10,13 @@ require __DIR__ . '/includes/event_helpers.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
-/** The language of a Mass from its title, "Sunday Mass (Mandarin)" -> "Chinese"; '' when the title does not say. */
+/** The language of a Mass from its title, "Sunday Mass (Chinese)" -> "Mandarin"; '' when the title does not say. */
 function mf_language(string $title): string
 {
     if (!preg_match('/\(([^)]+)\)\s*$/', $title, $m)) return '';
     $l = mb_strtolower($m[1]);
     return match (true) {
-        str_contains($l, 'mandarin'), str_contains($l, 'chinese'), str_contains($l, 'hakka'), str_contains($l, 'cantonese') => 'Chinese',
+        str_contains($l, 'mandarin'), str_contains($l, 'chinese'), str_contains($l, 'hakka'), str_contains($l, 'cantonese') => 'Mandarin',
         str_contains($l, 'kadazan'), str_contains($l, 'dusun') => 'Kadazan-Dusun',
         str_contains($l, 'bahasa'), str_contains($l, 'malay'), $l === 'bm' => 'Bahasa Malaysia',
         str_contains($l, 'english') => 'English',
@@ -28,26 +28,28 @@ function mf_language(string $title): string
 $now = time();
 $today = date('Y-m-d', $now);
 $tomorrow = date('Y-m-d', $now + 86400);
+$weekEnd = date('Y-m-d', $now + 7 * 86400);   // a week is loaded, so "the next Kadazan-Dusun Mass" can be found even on a Monday
 $st = $pdo->query(
-    "SELECT e.*, c.church_info_id, c.church_name, c.church_location, c.church_lat, c.church_lng, c.church_location_verified
+    "SELECT e.*, c.church_info_id, c.church_name, c.church_location, c.church_lat, c.church_lng
        FROM events e JOIN church_info c ON c.church_info_id = e.church_id
-      WHERE e.category = 'mass' AND e.event_date <= '$tomorrow'
+      WHERE e.category = 'mass' AND e.event_date <= '$weekEnd'
         AND ((e.repeat_weekly = 0 AND e.event_date >= '$today') OR (e.repeat_weekly = 1 AND (e.repeat_until IS NULL OR e.repeat_until >= '$today')))"
 );
 $masses = [];
 $langs = [];
 foreach ($st->fetchAll() as $ev) {
-    foreach (event_occurrences($ev, $today, $tomorrow) as $d) {
+    foreach (event_occurrences($ev, $today, $weekEnd) as $d) {
         if ($ev['is_all_day'] || !$ev['start_time']) continue;
         [$start, $end] = event_window($ev, $d);
-        if ($end <= $now || $start > $now + 86400) continue;      // over, or more than a day away
+        if ($end <= $now || $start > $now + 7 * 86400) continue;      // over, or more than a week away
         $lang = mf_language($ev['title']);
         if ($lang !== '') $langs[$lang] = ($langs[$lang] ?? 0) + 1;
         $masses[] = ['ev' => $ev, 'start' => $start, 'end' => $end, 'lang' => $lang];
     }
 }
 usort($masses, fn($a, $b) => $a['start'] <=> $b['start'] ?: strcmp($a['ev']['church_name'], $b['ev']['church_name']));
-arsort($langs);
+// The main languages of the archdiocese always have a chip; any other language found is added after them.
+$langs = array_merge(array_fill_keys(['English', 'Bahasa Malaysia', 'Mandarin', 'Kadazan-Dusun'], 0), $langs);
 
 $pageTitle = 'Masses near you';
 $activeNav = 'services';
@@ -72,6 +74,7 @@ include __DIR__ . '/includes/header.php';
                     <button type="button" class="mf-chip is-on" data-win="3">Next 3 hours</button>
                     <button type="button" class="mf-chip" data-win="today">Rest of today</button>
                     <button type="button" class="mf-chip" data-win="24">Next 24 hours</button>
+                    <button type="button" class="mf-chip" data-win="168">This week</button>
                 </div>
                 <div class="mf-chips" role="group" aria-label="Language">
                     <span class="mf-chips-l">Language</span>
@@ -86,12 +89,12 @@ include __DIR__ . '/includes/header.php';
         <p class="mf-count" id="mf-count" aria-live="polite"></p>
         <ol class="mf-list" id="mf-list">
             <?php foreach ($masses as $m): $ev = $m['ev']; $c = $ev; $hasPin = $c['church_lat'] !== null && $c['church_lng'] !== null;
-                $dest = $hasPin && $c['church_location_verified'] ? $c['church_lat'] . ',' . $c['church_lng'] : $c['church_name'] . ', ' . $c['church_location'] . ', Sabah'; ?>
+                $dest = $hasPin ? $c['church_lat'] . ',' . $c['church_lng'] : $c['church_name'] . ', ' . $c['church_location'] . ', Sabah'; ?>
                 <li class="mf-item" data-start="<?= $m['start'] ?>" data-end="<?= $m['end'] ?>" data-lang="<?= e($m['lang']) ?>"
                     <?= $hasPin ? 'data-lat="' . e($c['church_lat']) . '" data-lng="' . e($c['church_lng']) . '"' : '' ?> data-dest="<?= e($dest) ?>">
                     <div class="mf-when">
                         <b><?= e(date('g:i', $m['start'])) ?><small><?= e(date('A', $m['start'])) ?></small></b>
-                        <span class="mf-day"><?= e(date('Y-m-d', $m['start']) === $today ? 'Today' : 'Tomorrow') ?></span>
+                        <span class="mf-day"><?= e(date('Y-m-d', $m['start']) === $today ? 'Today' : (date('Y-m-d', $m['start']) === $tomorrow ? 'Tomorrow' : date('D j M', $m['start']))) ?></span>
                         <span class="mf-soon" data-soon></span>
                     </div>
                     <div class="mf-main">
@@ -157,7 +160,7 @@ include __DIR__ . '/includes/header.php';
             return (+a.dataset.start) - (+b.dataset.start);
         });
         shown.forEach(function (li) { list.appendChild(li); });
-        var label = win === '3' ? 'in the next 3 hours' : win === 'today' ? 'for the rest of today' : 'in the next 24 hours';
+        var label = win === '3' ? 'in the next 3 hours' : win === 'today' ? 'for the rest of today' : win === '24' ? 'in the next 24 hours' : 'this week';
         countEl.textContent = shown.length ? shown.length + (shown.length === 1 ? ' Mass ' : ' Masses ') + label + (lang ? ' in ' + lang : '') + (here ? ', nearest first' : ', soonest first') + '.' : '';
         empty.hidden = !!shown.length;
         if (!shown.length) {
@@ -167,9 +170,10 @@ include __DIR__ . '/includes/header.php';
             emptyNext.innerHTML = '';
             if (next) {
                 var t = next.querySelector('.mf-when b').textContent.replace(/(AM|PM)$/, ' $1'), day = next.querySelector('.mf-day').textContent;
-                emptyNext.textContent = 'The next one is ' + day.toLowerCase() + ' at ' + t + ', ' + next.querySelector('.mf-church').textContent.trim() + '. ';
-                var b = document.createElement('button'); b.type = 'button'; b.className = 'mf-link'; b.textContent = 'Show the next 24 hours';
-                b.addEventListener('click', function () { setWin('24'); }); emptyNext.appendChild(b);
+                var w = +next.dataset.start - now <= 86400 ? '24' : '168';
+                emptyNext.textContent = 'The next one is ' + (/^(Today|Tomorrow)$/.test(day) ? day.toLowerCase() : 'on ' + day) + ' at ' + t + ', ' + next.querySelector('.mf-church').textContent.trim() + '. ';
+                var b = document.createElement('button'); b.type = 'button'; b.className = 'mf-link'; b.textContent = w === '24' ? 'Show the next 24 hours' : 'Show this week';
+                b.addEventListener('click', function () { setWin(w); }); emptyNext.appendChild(b);
             }
         }
     }

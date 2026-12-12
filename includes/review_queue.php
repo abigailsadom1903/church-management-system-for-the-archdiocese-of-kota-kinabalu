@@ -11,7 +11,7 @@ const REVIEW_QUEUES = [
                      'page' => 'sacrament-review.php', 'status' => 'submitted'],
     'pastoral'   => ['sql' => "SELECT church_id, COUNT(*) FROM pastoral_requests WHERE status = 'submitted' GROUP BY church_id",
                      'page' => 'pastoral-manage.php', 'status' => 'submitted'],
-    'donations'  => ['sql' => "SELECT church_id, COUNT(*) FROM donations WHERE status = 'pending' GROUP BY church_id",
+    'donations'  => ['sql' => "SELECT church_id, COUNT(*) FROM financial_records WHERE record_type = 'donation' AND status = 'pending' GROUP BY church_id",
                      'page' => 'donation-manage.php', 'status' => 'pending'],
 ];
 

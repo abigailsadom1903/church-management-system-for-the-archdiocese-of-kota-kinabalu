@@ -1,6 +1,7 @@
 <?php
 // "Home" section (one-page site). Needs $pdo. Greets by first name once someone is signed in.
-$homeStats = $pdo->query('SELECT stat_key, stat_label, stat_value FROM site_stats ORDER BY sort_order')->fetchAll();
+require_once __DIR__ . '/../site_content.php';
+$homeStats = site_stats();
 
 $homeFirstName = '';
 if (!empty($_SESSION['user_id']) && !empty($_SESSION['user_name'])) {
@@ -19,9 +20,7 @@ $homeNews = catholic_sabah_news(6);   // latest posts of catholicsabah.com (kept
     <section class="home-hero">
         <img src="assets/images/logo.png" alt="Archdiocese of Kota Kinabalu logo">
         <h2>Church Management System<br>The Archdiocese of Kota Kinabalu</h2>
-        <p>United in Faith, Connected in Service</p>
-        <a class="home-mass-btn" href="mass-finder.php"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg> Find a Mass near me</a>
-    </section>
+        <p>United in Faith, Connected in Service</p>    </section>
 
     <div class="home-body">
         <?php if ($homeFirstName !== ''):

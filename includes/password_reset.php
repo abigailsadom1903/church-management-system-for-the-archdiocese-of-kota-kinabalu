@@ -2,8 +2,11 @@
 // Helpers for the Forgot Password flow (forgot-password.php / reset-password.php).
 // The email carries a 6-digit code (no link, so it works whatever address the site runs on); the person types it
 // on reset-password.php together with their new password. Each account using the email address gets its own code.
+// The code is kept in the account's own row (user.verify_token_hash / admin.invite_token_hash) with its expiry and
+// wrong tries, see one_time_code.php.
 
 require_once __DIR__ . '/mailer.php';
+require_once __DIR__ . '/one_time_code.php';
 
 const RESET_CODE_MINUTES = 15;
 const RESET_CODE_TRIES = 5;
@@ -38,10 +41,19 @@ function find_accounts_by_email(PDO $pdo, string $email): array
     return $accounts;
 }
 
-/** Only this hash is stored, so a database leak does not expose live codes. The account is part of it, so codes never clash. */
-function reset_code_hash(string $type, int $id, string $code): string
+/** Table, id column and code column of an account type. */
+function reset_columns(string $type): array
 {
-    return hash('sha256', $type . ':' . $id . ':' . $code);
+    return $type === 'admin' ? ['admin', 'admin_id', 'invite_token_hash'] : ['user', 'user_id', 'verify_token_hash'];
+}
+
+/** The code value stored on an account right now (raw). */
+function reset_stored(PDO $pdo, string $type, int $id): ?string
+{
+    [$table, $idCol, $col] = reset_columns($type);
+    $stmt = $pdo->prepare("SELECT $col FROM $table WHERE $idCol = ?");
+    $stmt->execute([$id]);
+    return $stmt->fetchColumn() ?: null;
 }
 
 /**
@@ -50,24 +62,16 @@ function reset_code_hash(string $type, int $id, string $code): string
  */
 function create_reset_code(PDO $pdo, string $type, int $id): ?string
 {
-    $stmt = $pdo->prepare(
-        'SELECT 1 FROM password_resets
-          WHERE account_type = ? AND account_id = ?
-            AND created_at > DATE_SUB(NOW(), INTERVAL ' . RESET_REQUEST_COOLDOWN_SECONDS . ' SECOND)'
-    );
-    $stmt->execute([$type, $id]);
-    if ($stmt->fetch()) {
-        return null;
+    $p = otc_unpack(reset_stored($pdo, $type, $id));
+    if ($p && $p['purpose'] === OTC_RESET && $p['expires'] - RESET_CODE_MINUTES * 60 > time() - RESET_REQUEST_COOLDOWN_SECONDS) {
+        return null;   // one was sent less than a minute ago
     }
 
-    // Only the newest code should work.
-    $pdo->prepare('DELETE FROM password_resets WHERE account_type = ? AND account_id = ?')->execute([$type, $id]);
-
-    $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $pdo->prepare(
-        'INSERT INTO password_resets (account_type, account_id, token_hash, expires_at)
-         VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ' . RESET_CODE_MINUTES . ' MINUTE))'
-    )->execute([$type, $id, reset_code_hash($type, $id, $code)]);
+    // Only the newest code works: it replaces the earlier one (and, for a parishioner, an unused email-verification code).
+    $code = otc_new_code();
+    [$table, $idCol, $col] = reset_columns($type);
+    $pdo->prepare("UPDATE $table SET $col = ?, updated_at = updated_at WHERE $idCol = ?")
+        ->execute([otc_pack(OTC_RESET, time() + RESET_CODE_MINUTES * 60, 0, otc_hash(OTC_RESET, $type, $id, $code)), $id]);
 
     return $code;
 }
@@ -91,24 +95,33 @@ function send_reset_code_email(string $email, array $account, string $code): boo
 }
 
 /**
- * The reset row whose code was typed, for any account using this email address, or null.
+ * The account whose code was typed (['account_type', 'account_id']), for any account using this email address, or null.
  * A wrong code counts as a try against every live code of the address; after RESET_CODE_TRIES they stop working.
  */
 function find_reset_by_code(PDO $pdo, string $email, string $code): ?array
 {
-    $rows = [];
+    $live = [];
     foreach (find_accounts_by_email($pdo, $email) as $a) {
-        $stmt = $pdo->prepare('SELECT * FROM password_resets WHERE account_type = ? AND account_id = ? AND expires_at > NOW() AND attempts < ?');
-        $stmt->execute([$a['type'], $a['id'], RESET_CODE_TRIES]);
-        if ($row = $stmt->fetch()) $rows[] = $row;
+        $stored = reset_stored($pdo, $a['type'], $a['id']);
+        $p = otc_unpack($stored);
+        if ($p && $p['purpose'] === OTC_RESET && $p['expires'] > time() && $p['tries'] < RESET_CODE_TRIES) $live[] = [$a, $p, $stored];
     }
-    if (preg_match('/^\d{6}$/', $code)) {
-        foreach ($rows as $row) {
-            if (hash_equals($row['token_hash'], reset_code_hash($row['account_type'], (int)$row['account_id'], $code))) return $row;
-        }
+    foreach ($live as [$a, $p]) {
+        if (otc_matches($p, $a['type'], $a['id'], $code)) return ['account_type' => $a['type'], 'account_id' => $a['id']];
     }
-    foreach ($rows as $row) {
-        $pdo->prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE reset_id = ?')->execute([(int)$row['reset_id']]);
+    foreach ($live as [$a, $p, $stored]) {
+        [$table, $idCol, $col] = reset_columns($a['type']);
+        $pdo->prepare("UPDATE $table SET $col = ?, updated_at = updated_at WHERE $idCol = ? AND $col = ?")->execute([otc_with_try($p), $a['id'], $stored]);
     }
     return null;
+}
+
+/** After the password was changed: the code is used up. A parishioner also proved the email address is theirs. */
+function finish_reset(PDO $pdo, string $type, int $id): void
+{
+    if ($type === 'admin') {
+        $pdo->prepare('UPDATE admin SET invite_token_hash = NULL, invite_expires = NULL WHERE admin_id = ?')->execute([$id]);
+    } else {
+        $pdo->prepare('UPDATE user SET verify_token_hash = NULL, user_verified = 1 WHERE user_id = ?')->execute([$id]);
+    }
 }

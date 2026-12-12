@@ -21,14 +21,14 @@ $page = max(1, (int)($_GET['page'] ?? 1));
 const REPORT_PER_PAGE = 20;
 
 // Only approved donations count as collections. Pending / rejected ones are handled by the church admins.
-$where = ["d.status = 'approved'"];
+$where = ["d.record_type = 'donation'", "d.status = 'approved'"];
 $params = [];
 if ($churchId) { $where[] = 'd.church_id = ?'; $params[] = $churchId; }
 $whereSql = implode(' AND ', $where);
 
 // ---- CSV: "Generate Report" ------------------------------------------------------------------
 if (($_GET['export'] ?? '') === 'csv') {
-    $stmt = $pdo->prepare("SELECT d.*, c.church_name FROM donations d JOIN church_info c ON c.church_info_id = d.church_id WHERE $whereSql ORDER BY d.created_at DESC, d.donation_id DESC");
+    $stmt = $pdo->prepare("SELECT d.*, d.record_id AS donation_id, d.payment_method AS method, c.church_name FROM financial_records d JOIN church_info c ON c.church_info_id = d.church_id WHERE $whereSql ORDER BY d.created_at DESC, d.record_id DESC");
     $stmt->execute($params);
     header('Content-Type: text/csv; charset=UTF-8');
     header('Content-Disposition: attachment; filename="donations-report-' . date('Ymd') . '.csv"');
@@ -47,7 +47,7 @@ if (($_GET['export'] ?? '') === 'csv') {
 }
 
 // ---- Numbers -----------------------------------------------------------------------------
-$stmt = $pdo->prepare("SELECT COUNT(*) AS records, COALESCE(SUM(d.amount), 0) AS total, COUNT(DISTINCT d.church_id) AS reporting FROM donations d WHERE $whereSql");
+$stmt = $pdo->prepare("SELECT COUNT(*) AS records, COALESCE(SUM(d.amount), 0) AS total, COUNT(DISTINCT d.church_id) AS reporting FROM financial_records d WHERE $whereSql");
 $stmt->execute($params);
 $s = $stmt->fetch();
 $records = (int)$s['records'];
@@ -61,8 +61,8 @@ if ($tab === 'records') {
     $pages = print_all() ? 1 : max(1, (int)ceil($records / REPORT_PER_PAGE));   // printing: every record on one page
     $page = min($page, $pages);
     $stmt = $pdo->prepare(
-        "SELECT d.*, c.church_name FROM donations d JOIN church_info c ON c.church_info_id = d.church_id
-          WHERE $whereSql ORDER BY d.created_at DESC, d.donation_id DESC" . (print_all() ? '' : ' LIMIT ' . REPORT_PER_PAGE . ' OFFSET ' . (($page - 1) * REPORT_PER_PAGE))
+        "SELECT d.*, d.record_id AS donation_id, d.payment_method AS method, c.church_name FROM financial_records d JOIN church_info c ON c.church_info_id = d.church_id
+          WHERE $whereSql ORDER BY d.created_at DESC, d.record_id DESC" . (print_all() ? '' : ' LIMIT ' . REPORT_PER_PAGE . ' OFFSET ' . (($page - 1) * REPORT_PER_PAGE))
     );
     $stmt->execute($params);
     $rows = $stmt->fetchAll();
@@ -71,7 +71,7 @@ if ($tab === 'records') {
     $groupCol = $churchId ? 'd.purpose' : 'c.church_name';
     $stmt = $pdo->prepare(
         "SELECT $groupCol AS label, COUNT(*) AS n, SUM(d.amount) AS amount
-           FROM donations d JOIN church_info c ON c.church_info_id = d.church_id
+           FROM financial_records d JOIN church_info c ON c.church_info_id = d.church_id
           WHERE $whereSql GROUP BY label ORDER BY amount DESC, label"
     );
     $stmt->execute($params);
@@ -103,11 +103,7 @@ $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
 <main class="dm-page dg-page">
-    <?php back_button('donations.php', 'Back to Donation & Offering'); ?>
-    <header class="page-heading">
-        <h1>Donation and Offering</h1>
-        <p>Collections across every parish of the Archdiocese.</p>
-    </header>
+    <?php admin_hero('donations.php', 'Back to Donation & Offering', 'Giving · Archdiocese reports', 'Donation and Offering', 'Collections across every parish of the Archdiocese.'); ?>
 
     <?php $printChurch = $churchId ? $churches[array_search($churchId, array_map('intval', $churchIds), true)]['church_name'] : 'All churches'; ?>
     <?php print_heading('Donation Report: ' . ($tab === 'summary' ? 'Summary' : 'Records'), '', [

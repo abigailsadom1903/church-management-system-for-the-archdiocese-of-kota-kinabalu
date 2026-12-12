@@ -108,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $c) {
 
         // Basic protection against form spam: at most 5 submissions per email per hour.
         if (!$errors) {
-            $stmt = $pdo->prepare('SELECT COUNT(*) FROM donations WHERE donor_email = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)');
+            $stmt = $pdo->prepare("SELECT COUNT(*) FROM financial_records WHERE record_type = 'donation' AND donor_email = ? AND created_at > DATE_SUB(NOW(), INTERVAL 1 HOUR)");
             $stmt->execute([$old['email']]);
             if ((int)$stmt->fetchColumn() >= 5) $errors['form'] = 'Too many submissions from this email address. Please try again later.';
         }
@@ -121,8 +121,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $c) {
                 $errors['form'] = 'Your receipt could not be saved. Please try again.';
             } else {
                 $pdo->prepare(
-                    'INSERT INTO donations (church_id, donor_user_id, donor_name, donor_phone, donor_email, purpose, message, amount, method, receipt_file)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                    "INSERT INTO financial_records (record_type, church_id, donor_user_id, donor_name, donor_phone, donor_email, purpose, message, amount, payment_method, receipt_file)
+                     VALUES ('donation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 )->execute([
                     $selectedId,
                     ($_SESSION['role'] ?? '') === 'user' ? (int)$_SESSION['user_id'] : null,

@@ -19,7 +19,7 @@ if (empty($_SESSION['csrf'])) {
 $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $existing = null;
 if ($id) {
-    $stmt = $pdo->prepare('SELECT * FROM announcements WHERE announcement_id = ?');
+    $stmt = $pdo->prepare("SELECT * FROM announcement_bulletin WHERE post_id = ? AND post_type = 'announcement'");
     $stmt->execute([$id]);
     $existing = $stmt->fetch();
     if (!$existing) {
@@ -87,10 +87,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$errors) {
             $values = [$f['title'], $f['message'], $f['category'], $f['priority'] === 'urgent' ? 1 : 0, $f['pinned'] ? 1 : 0, $f['date'], $f['expires'] ?: null];
             if ($existing) {
-                $pdo->prepare('UPDATE announcements SET title = ?, body = ?, category = ?, is_urgent = ?, is_pinned = ?, publish_date = ?, expires_date = ? WHERE announcement_id = ?')
+                $pdo->prepare('UPDATE announcement_bulletin SET title = ?, body = ?, category = ?, is_urgent = ?, is_pinned = ?, publish_date = ?, expires_date = ? WHERE post_id = ?')
                     ->execute([...$values, $id]);
             } else {
-                $pdo->prepare('INSERT INTO announcements (title, body, category, is_urgent, is_pinned, publish_date, expires_date, church_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                $pdo->prepare("INSERT INTO announcement_bulletin (post_type, title, body, category, is_urgent, is_pinned, publish_date, expires_date, church_id, created_by) VALUES ('announcement', ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     ->execute([...$values, $churchId, (int)$_SESSION['user_id']]);
             }
             $_SESSION['admin_flash'] = $existing ? 'Announcement updated.' : 'Announcement created.';

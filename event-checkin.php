@@ -1,19 +1,19 @@
 <?php
 // Check-in at the door: the address inside every admission pass QR code (event-pass.php).
-// The event's church admins see who it is and tap "Check in"; anyone else is told to show the pass at the entrance.
+// The event's church admins and its organizers see who it is and tap "Check in"; anyone else is told to show the pass at the entrance.
 session_start();
 require __DIR__ . '/config/db.php';
 require __DIR__ . '/includes/login_gate.php';
 require_signed_in('Event Check-in');
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/event_helpers.php';
+require __DIR__ . '/includes/event_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
 if (empty($_SESSION['csrf'])) {
     $_SESSION['csrf'] = bin2hex(random_bytes(32));
 }
-ev_reg_ensure($pdo);
 $code = strtoupper(trim((string)($_GET['code'] ?? $_POST['code'] ?? '')));
 $reg = null;
 if (ev_pass_valid($code)) {
@@ -25,7 +25,8 @@ if (ev_pass_valid($code)) {
     $stmt->execute([$code]);
     $reg = $stmt->fetch();
 }
-$canCheck = $reg && can_manage_church($pdo, (int)$reg['church_id']);
+// The event's parish admins, or an organizer of THIS pass's event (event_id and church_id come from the pass record).
+$canCheck = $reg && ev_can(ev_access($pdo, ['event_id' => (int)$reg['event_id'], 'church_id' => (int)$reg['church_id']]), 'checkin');
 $isOwner = $reg && ($_SESSION['role'] ?? '') === 'user' && (int)$reg['user_id'] === (int)($_SESSION['user_id'] ?? 0);
 if ($isOwner && !$canCheck) {   // the person scanned their own pass: just show it
     header('Location: event-pass.php?code=' . $code);

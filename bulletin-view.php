@@ -8,7 +8,7 @@ require_signed_in('Digital Bulletin');   // like the Bulletins tab: for signed-i
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/bulletin_helpers.php';
 
-$stmt = $pdo->prepare('SELECT * FROM bulletins WHERE bulletin_id = ?');
+$stmt = $pdo->prepare("SELECT post_id AS bulletin_id, church_id, title, topic, language, publish_date AS bulletin_date, file_name, cover_image, body AS content, created_by, created_at FROM announcement_bulletin WHERE post_id = ? AND post_type = 'bulletin'");
 $stmt->execute([(int)($_GET['id'] ?? 0)]);
 $row = $stmt->fetch();
 if (!$row) {

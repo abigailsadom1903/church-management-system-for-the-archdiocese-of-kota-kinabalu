@@ -15,6 +15,53 @@ function back_button(string $href = 'index.php#services', string $label = 'Back 
     <?php
 }
 
+/**
+ * The top of an admin management page, in the same style as the Announcements page: back button,
+ * gold eyebrow, large serif title, a short intro and (for one church) the parish photo card on the right.
+ * $intro is HTML: escape any data in it before passing it. With no $churchId the text spans the full width.
+ */
+function admin_hero(string $backHref, string $backLabel, string $eyebrow, string $title, string $intro = '', ?int $churchId = null): void
+{
+    global $pdo;
+    $church = null;
+    if ($churchId && $pdo) {
+        $st = $pdo->prepare('SELECT church_name, church_location, church_photo FROM church_info WHERE church_info_id = ?');
+        $st->execute([$churchId]);
+        $church = $st->fetch() ?: null;
+    }
+    $photo = null;
+    if ($church) {
+        require_once __DIR__ . '/church_helpers.php';
+        $photo = church_photo_url($church['church_photo']);
+    }
+    $h = fn(?string $s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+    ?>
+    <section class="ah-hero">
+        <?php back_button($backHref, $backLabel); ?>
+        <div class="ah-row<?= $church ? '' : ' no-photo' ?>">
+            <div class="ah-text">
+                <span class="ah-eyebrow"><?= $h($eyebrow) ?></span>
+                <h1><?= $h($title) ?></h1>
+                <?php if ($intro !== ''): ?><p><?= $intro ?></p><?php endif; ?>
+            </div>
+            <?php if ($church): ?>
+                <figure class="ah-photo">
+                    <?php if ($photo): ?>
+                        <img src="<?= $h($photo) ?>" alt="<?= $h($church['church_name']) ?>">
+                    <?php else: ?>
+                        <span class="ah-ph"><svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 7 4 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9l4-2"/><path d="M14 22v-4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v4"/><path d="M18 22V5l-6-3-6 3v17"/><path d="M12 7v5"/><path d="M10 9h4"/></svg></span>
+                    <?php endif; ?>
+                    <figcaption>
+                        <span class="ah-pin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg></span>
+                        <span><b><?= $h($church['church_name']) ?></b><?php if ($church['church_location']): ?><small><?= $h($church['church_location']) ?></small><?php endif; ?></span>
+                    </figcaption>
+                </figure>
+            <?php endif; ?>
+        </div>
+    </section>
+    <?php
+}
+
 /** The red "Sign Out" button, the same for parishioners (profile page) and admins (dashboard header). */
 function signout_button(string $href): void
 {
@@ -83,7 +130,7 @@ function admin_profile_photo(): ?string
         $stmt = $pdo->prepare('SELECT a.admin_photo, c.church_photo FROM admin a LEFT JOIN church_info c ON c.church_info_id = a.church_id WHERE a.admin_id = ?');
         $stmt->execute([$id]);
         $row = $stmt->fetch() ?: [];
-    } catch (PDOException $ex) { /* admin_photo not added yet: database/admin_photo.sql */ }
+    } catch (PDOException $ex) { /* database not reachable */ }
 
     if ($own = admin_own_photo($row['admin_photo'] ?? null)) return $cache[$id] = $own;
 
@@ -109,6 +156,62 @@ function dash_stat(string $icon, int $number, string $label): void
         <span class="stat-ico"><?= dash_icon($icon, 22) ?></span>
         <div><span class="stat-num"><?= $number ?></span><span class="stat-label"><?= htmlspecialchars($label) ?></span></div>
     </div>
+    <?php
+}
+
+/**
+ * Greeting card at the top of the Super Admin and Church Admin dashboards, in the same style as the
+ * parishioner's home page ("Good evening, Abigail!"): date, greeting, the church or archdiocese, and a summary line.
+ * $subHtml is trusted HTML written by the dashboard (escape any data in it first). $reportUrl feeds report_tools().
+ */
+function dash_greeting(string $roleLabel, string $place, string $subHtml, string $reportUrl): void
+{
+    $h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+    $hour = (int)date('G');
+    $greet = $hour < 12 ? 'Good morning' : ($hour < 18 ? 'Good afternoon' : 'Good evening');
+    ?>
+    <header class="dash-hero home-greet dash-greet">
+        <div class="home-greet-text">
+            <span class="home-greet-date">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+                <?= $h(date('l, j F Y')) ?> <span class="dash-greet-role">&middot; <?= $h($roleLabel) ?></span>
+            </span>
+            <h1 class="home-welcome"><?= $h($greet) ?>, <span><?= $h(trim((string)($_SESSION['user_name'] ?? ''))) ?></span>!</h1>
+            <p class="dash-greet-place"><?= dash_icon('church', 17) ?> <?= $h($place) ?></p>
+            <p class="dash-sub"><?= $subHtml ?></p>
+        </div>
+        <div class="dash-hero-side">
+            <?php if (function_exists('report_tools')) report_tools($reportUrl, 'Print this dashboard'); ?>
+        </div>
+    </header>
+    <?php
+}
+
+/** "Waiting for review" on both admin dashboards: one white band of three tiles, like "The Archdiocese at a glance". */
+function dash_review_band(PDO $pdo, ?int $churchScope, int $sacraments, int $pastoral, int $donations): void
+{
+    require_once __DIR__ . '/review_queue.php';
+    $h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+    ?>
+    <h2 class="dash-section-title">Waiting for review</h2>
+    <section class="dash-attn" aria-label="Waiting for review">
+        <?php foreach ([
+            ['Sacrament applications', $sacraments, 'sacraments', 'book'],
+            ['Pastoral requests', $pastoral, 'pastoral', 'hand'],
+            ['Donations to review', $donations, 'donations', 'heart'],
+        ] as [$label, $n, $queue, $icon]):
+            $href = '../' . ($n ? review_link($pdo, $queue, $churchScope) : REVIEW_QUEUES[$queue]['page']);
+        ?>
+            <a class="attn-card<?= $n ? ' has-items' : '' ?>" href="<?= $h($href) ?>">
+                <span class="attn-ico" aria-hidden="true"><?= dash_icon($icon, 21) ?></span>
+                <span class="attn-text">
+                    <b><?= (int)$n ?></b>
+                    <span><?= $h($label) ?></span>
+                    <small><?= $n ? '<u>Review now &rarr;</u>' : 'All clear' ?></small>
+                </span>
+            </a>
+        <?php endforeach; ?>
+    </section>
     <?php
 }
 
@@ -143,7 +246,7 @@ function render_decision_panel(array $o): void
 
         <label class="dp-note">
             <span>Note for the <?= $h($who) ?> <small>(emailed with the update; needed to <?= $h(strtolower($noLabel)) ?>)</small></span>
-            <textarea name="note" rows="2" maxlength="255" placeholder="e.g. Please re-upload a clearer copy of the birth certificate."><?= $h($o['note']) ?></textarea>
+            <textarea name="note" rows="6" maxlength="255" placeholder="e.g. Please re-upload a clearer copy of the birth certificate."><?= $h($o['note']) ?></textarea>
             <span class="dp-hint" role="alert" hidden>Please write a reason for the <?= $h($who) ?> before you <?= $h(strtolower($noLabel)) ?>.</span>
         </label>
         <?php if (!empty($o['ai'])): /* AI writes the note: admin-ai.php, includes/admin_ai.php */ ?>

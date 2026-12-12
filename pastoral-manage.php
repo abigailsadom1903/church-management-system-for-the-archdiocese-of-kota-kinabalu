@@ -7,6 +7,7 @@ require __DIR__ . '/includes/pastoral_helpers.php';
 require __DIR__ . '/includes/report_tools.php';
 require __DIR__ . '/includes/review_queue.php';
 require __DIR__ . '/includes/user_mail.php';
+require __DIR__ . '/includes/priest_helpers.php';   // priest assignment status and links
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -89,6 +90,12 @@ if ($id) {
             <span>Service: <b><?= e($cfg['title'] ?? $req['service']) ?></b></span>
             <button type="button" class="sr-print no-print" onclick="window.print()" aria-label="Print this request" title="Print"><?= sx_icon('print', 18) ?></button>
         </div>
+        <?php if (isset(PA_SERVICES[$req['service']]) && $req['status'] !== 'declined'): $bk = pa_request_booking($pdo, $id); ?>
+            <div class="pa-review-bar no-print">
+                <span><b>Priest:</b> <?= $bk ? e(($bk['priest_name'] ?: 'none') . ' · ' . pa_time_text(strtotime($bk['starts_at']), strtotime($bk['ends_at']))) . ' <span class="pa-status ' . e(PA_STATUS[$bk['status']][1]) . '">' . e(PA_STATUS[$bk['status']][0]) . '</span>' : 'not assigned yet' ?></span>
+                <a class="pa-btn" href="pastoral-assign.php?id=<?= $id ?>"><?= $bk ? ($bk['status'] === 'needs_reassignment' ? 'Reassign' : 'Manage assignment') : 'Assign a priest' ?></a>
+            </div>
+        <?php endif; ?>
 
         <div class="rv-cards">
             <?php foreach ($cfg['sections'] ?? [] as $s): if (empty($s['fields'])) continue; ?>
@@ -181,8 +188,7 @@ $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
 <main class="sx-page sr-page">
-    <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading"><h1>Pastoral &amp; Spiritual Care</h1><p><?= e($church['church_name']) ?></p></header>
+    <?php admin_hero($dashboard, 'Back to dashboard', 'Pastoral care · Requests', 'Pastoral & Spiritual Care', 'Review the pastoral and spiritual care requests sent to your parish.', (int)$churchId); ?>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
 
     <?php if ($isSuper): ?>
@@ -199,6 +205,11 @@ include __DIR__ . '/includes/header.php';
             <a class="sr-tile <?= $cls ?>" href="pastoral-manage.php?<?= e(http_build_query(array_filter(['church' => $isSuper ? $churchId : '', 'status' => $st]))) ?>"><b><?= $counts[$st] ?></b><span><?= e($label) ?></span></a>
         <?php endforeach; ?>
     </div>
+    <?php $nFlag = $pdo->prepare("SELECT COUNT(*) FROM priest_assignments WHERE church_id = ? AND status = 'needs_reassignment'"); $nFlag->execute([$churchId]); $nFlag = (int)$nFlag->fetchColumn(); ?>
+    <a class="pa-review-bar is-link<?= $nFlag ? ' is-flag' : '' ?>" href="pastoral-schedule.php<?= $isSuper ? '?church=' . $churchId : '' ?>">
+        <span><b>Priest schedule</b> &middot; assign priests, leave<?= $nFlag ? ' &middot; <strong>' . $nFlag . ' ' . ($nFlag === 1 ? 'booking needs' : 'bookings need') . ' reassignment</strong>' : '' ?></span>
+        <span class="pa-btn">Open</span>
+    </a>
 
     <!-- AI briefing of this week's requests (admin-ai.php > includes/admin_ai.php); asked for when the button is pressed -->
     <section class="cx-ai is-ai pm-ai" id="pm-ai" data-church="<?= $churchId ?>" data-csrf="<?= e($_SESSION['csrf']) ?>" aria-live="polite">

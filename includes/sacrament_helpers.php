@@ -16,7 +16,7 @@ const SACRAMENT_DOC_DIR = __DIR__ . '/../uploads/sacrament_docs';
 const SACRAMENT_DOC_TYPES = ['application/pdf' => 'pdf', 'image/jpeg' => 'jpg', 'image/png' => 'png'];
 const SACRAMENT_DOC_MAX = 5 * 1024 * 1024;
 
-// Confession booking: how far ahead a booking can be made. The times themselves are set up by the church admin (confession_slots).
+// Confession booking: how far ahead a booking can be made. The times themselves are set up by the church admin (confession_slot).
 const CONFESSION_DAYS_AHEAD = 90;
 
 /**
@@ -405,7 +405,7 @@ function sx_show(array $fd, string $v): string
  */
 function sx_confession_slots(PDO $pdo, int $churchId, string $from, string $to): array
 {
-    $stmt = $pdo->prepare('SELECT slot_date, TIME_FORMAT(slot_time, \'%H:%i\') AS t, location, max_bookings FROM confession_slots WHERE church_id = ? AND slot_date BETWEEN ? AND ? ORDER BY slot_date, slot_time');
+    $stmt = $pdo->prepare('SELECT slot_date, TIME_FORMAT(slot_time, \'%H:%i\') AS t, location, max_bookings FROM confession_slot WHERE church_id = ? AND slot_date BETWEEN ? AND ? ORDER BY slot_date, slot_time');
     $stmt->execute([$churchId, $from, $to]);
     $out = [];
     foreach ($stmt->fetchAll() as $r) {
@@ -441,7 +441,7 @@ function sx_intakes(PDO $pdo, int $churchId): array
             $why = !(int)$r['is_open'] ? 'switch' : ($until !== null && $until < date('Y-m-d') ? 'deadline' : null);
             $out[$r['sacrament']] = ['open' => $why === null, 'until' => $until, 'why' => $why];
         }
-    } catch (PDOException $ex) { /* column not added yet: database/sacrament_deadline.sql */ }
+    } catch (PDOException $ex) { /* database not reachable */ }
     return $out;
 }
 

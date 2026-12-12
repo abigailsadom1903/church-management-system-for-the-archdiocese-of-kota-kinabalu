@@ -13,14 +13,16 @@ function dash_nav_items(bool $super): array
     $dash = $super ? 'superadmin/dashboard.php' : 'churchadmin/dashboard.php';
     $ann = ['announcements.php', 'announcement-form.php'];
     $bul = ['announcements.php?tab=bulletins', 'bulletin-form.php'];
-    $events = ['events.php', 'event.php', 'event-form.php', 'event-participants.php'];
+    $events = ['events.php', 'event.php', 'event-form.php', 'event-participants.php', 'event-organizers.php', 'event-chat.php'];
     $groups = [
         // A Church Admin manages these on their dashboard; the Super Admin on the Announcements page, where any church can be picked.
         'announce' => ['Announcements & Bulletins', null, [['Announcements', 'announcements.php', $ann], ['Bulletins', 'announcements.php?tab=bulletins', $bul]], []],
         'sacraments' => ['Sacraments', null, [['Applications', 'sacrament-review.php', ['sacrament-review.php', 'sacrament-apply.php']], ['Confession slots', 'confession-manage.php', ['confession-manage.php']], ['Forms & notes', 'sacrament-schedule.php', ['sacrament-schedule.php']]], []],
     ];
     // Requests are answered by the Church Admin; the services themselves are theirs to manage too (the Super Admin only views both).
-    $groups['pastoral'] = ['Pastoral Care', null, [['Requests', 'pastoral-manage.php', ['pastoral-manage.php']], ['Services', 'pastoral-services.php', ['pastoral-services.php']]], []];
+    $groups['pastoral'] = ['Pastoral Care', null, [['Requests', 'pastoral-manage.php', ['pastoral-manage.php']], ['Services', 'pastoral-services.php', ['pastoral-services.php']],
+        ['Priest schedule', 'pastoral-schedule.php', ['pastoral-schedule.php', 'pastoral-assign.php', 'pastoral-timetable.php']]], []];
+    if (!$super) $groups['pastoral'][2][] = ['Priests & leave', 'priests-manage.php', ['priests-manage.php']];   // the Church Admin's own priests
     if ($super) {
         return [
             'Overview' => [
@@ -34,7 +36,7 @@ function dash_nav_items(bool $super): array
                 ['Churches', 'church-information.php', [], ['church-information.php', 'church-form.php']],
                 $groups['announce'],
                 ['Events', 'events.php?church=0&view=manage', [], $events],
-                ['Catechesis', 'catechesis-manage.php', [], ['catechesis-manage.php', 'catechesis-program-form.php']],
+                ['Catechesis', 'catechesis-manage.php', [], ['catechesis-manage.php', 'catechesis-program-form.php', 'catechesis-teach.php', 'catechesis-teachers.php', 'catechesis-lessons.php']],
             ],
             'Services' => [
                 $groups['sacraments'],
@@ -57,7 +59,7 @@ function dash_nav_items(bool $super): array
             ['Church Information', 'church-information.php', [], ['church-information.php']],
             $groups['announce'],
             ['Events', 'events.php?view=manage', [], $events],
-            ['Catechesis', 'catechesis-manage.php', [], ['catechesis-manage.php', 'catechesis-program-form.php']],
+            ['Catechesis', 'catechesis-manage.php', [], ['catechesis-manage.php', 'catechesis-program-form.php', 'catechesis-teach.php', 'catechesis-teachers.php', 'catechesis-lessons.php']],
         ],
         'Services' => [
             $groups['sacraments'],

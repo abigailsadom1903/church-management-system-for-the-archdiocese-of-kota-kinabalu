@@ -4,6 +4,7 @@ require __DIR__ . '/config/db.php';
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/sacrament_helpers.php';
 require __DIR__ . '/includes/catechesis_helpers.php';
+require __DIR__ . '/includes/catechesis_access.php';   // CAT_MODES (how attendance is taken)
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -41,6 +42,7 @@ $f = [
     'frequency' => $existing['frequency'] ?? 'weekly', 'weekday' => (string)($existing['weekday'] ?? '0'),
     'start_time' => $existing && $existing['start_time'] ? substr($existing['start_time'], 0, 5) : '', 'end_time' => $existing && $existing['end_time'] ? substr($existing['end_time'], 0, 5) : '',
     'location' => $existing['location'] ?? '', 'total_sessions' => (string)($existing['total_sessions'] ?? '20'), 'term_label' => $existing['term_label'] ?? date('Y'),
+    'attendance_mode' => $existing['attendance_mode'] ?? 'student_qr',
 ];
 $errors = [];
 
@@ -52,6 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $f['start_time'] = trim((string)($_POST['start_time'] ?? ''));
     $f['end_time'] = trim((string)($_POST['end_time'] ?? ''));
     $f['total_sessions'] = trim((string)($_POST['total_sessions'] ?? ''));
+    $f['attendance_mode'] = (string)($_POST['attendance_mode'] ?? '');
 
     if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
         $errors['form'] = 'Your session expired. Please try again.';
@@ -66,6 +69,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         elseif ($f['end_time'] !== '' && $f['start_time'] !== '' && !isset($errors['start_time']) && $f['end_time'] <= $f['start_time']) $errors['end_time'] = 'The end time must be after the start time.';
         if ($f['end_time'] !== '' && $f['start_time'] === '') $errors['start_time'] = 'Enter a start time as well.';
         if (!ctype_digit($f['total_sessions']) || (int)$f['total_sessions'] < 1 || (int)$f['total_sessions'] > 200) $errors['total_sessions'] = 'Enter the number of lessons (1 to 200).';
+        if (!isset(CAT_MODES[$f['attendance_mode']])) $errors['attendance_mode'] = 'Choose how attendance is taken.';
 
         // Cover photo (optional): JPG, PNG or WebP up to 3 MB, checked by its content.
         $up = $_FILES['photo'] ?? null;
@@ -82,12 +86,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$errors) {
             $vals = [$f['title'], $f['category'], $f['description'] ?: null, $f['frequency'], (int)$f['weekday'],
                      $f['start_time'] ? $f['start_time'] . ':00' : null, $f['end_time'] ? $f['end_time'] . ':00' : null,
-                     $f['location'] ?: null, (int)$f['total_sessions'], $f['term_label'] ?: null];
+                     $f['location'] ?: null, (int)$f['total_sessions'], $f['term_label'] ?: null, $f['attendance_mode']];
             if ($existing) {
-                $pdo->prepare('UPDATE catechesis_programs SET title=?, category=?, description=?, frequency=?, weekday=?, start_time=?, end_time=?, location=?, total_sessions=?, term_label=? WHERE program_id = ? AND church_id = ?')
+                $pdo->prepare('UPDATE catechesis_programs SET title=?, category=?, description=?, frequency=?, weekday=?, start_time=?, end_time=?, location=?, total_sessions=?, term_label=?, attendance_mode=? WHERE program_id = ? AND church_id = ?')
                     ->execute([...$vals, $id, $churchId]);
             } else {
-                $pdo->prepare('INSERT INTO catechesis_programs (title, category, description, frequency, weekday, start_time, end_time, location, total_sessions, term_label, church_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                $pdo->prepare('INSERT INTO catechesis_programs (title, category, description, frequency, weekday, start_time, end_time, location, total_sessions, term_label, attendance_mode, church_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
                     ->execute([...$vals, $churchId]);
                 $id = (int)$pdo->lastInsertId();
             }
@@ -156,6 +160,8 @@ include __DIR__ . '/includes/header.php';
                     <div class="<?= fc2($errors, 'end_time') ?>"><label for="end_time">End time <span class="opt">(optional)</span></label><input type="time" id="end_time" name="end_time" value="<?= e($f['end_time']) ?>"><?= fe2($errors, 'end_time') ?></div>
                     <div class="pfield"><label for="location">Location</label><input type="text" id="location" name="location" maxlength="120" value="<?= e($f['location']) ?>"></div>
                     <div class="<?= fc2($errors, 'total_sessions') ?>"><label for="total_sessions">Lessons in the whole program</label><input type="number" id="total_sessions" name="total_sessions" min="1" max="200" value="<?= e($f['total_sessions']) ?>"><?= fe2($errors, 'total_sessions') ?></div>
+                    <div class="<?= fc2($errors, 'attendance_mode') ?> is-full"><label for="attendance_mode">How attendance is taken</label>
+                        <select id="attendance_mode" name="attendance_mode"><?php foreach (CAT_MODES as $k => [$label, $hint]): ?><option value="<?= e($k) ?>" <?= $f['attendance_mode'] === $k ? 'selected' : '' ?>><?= e($label) ?> &mdash; <?= e($hint) ?></option><?php endforeach; ?></select><?= fe2($errors, 'attendance_mode') ?></div>
                     <div class="pfield"><label for="term_label">Term <span class="opt">(shown after the title, e.g. 2026)</span></label><input type="text" id="term_label" name="term_label" maxlength="30" value="<?= e($f['term_label']) ?>"></div>
                 </div>
             </section>

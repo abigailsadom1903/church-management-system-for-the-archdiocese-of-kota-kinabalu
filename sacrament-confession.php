@@ -104,7 +104,7 @@ $monthSlots = sx_confession_slots($pdo, $churchId, $monthStart, date('Y-m-t', st
 $daySlots = $date ? ($monthSlots[$date] ?? sx_confession_slots($pdo, $churchId, $date, $date)[$date] ?? []) : [];
 $chosen = $date && $time ? ($daySlots[$time] ?? null) : null;
 if ($time && !$chosen) $time = '';
-$anySlots = (bool)$pdo->query('SELECT 1 FROM confession_slots WHERE church_id = ' . $churchId . " AND slot_date >= '" . $first . "' LIMIT 1")->fetchColumn();
+$anySlots = (bool)$pdo->query('SELECT 1 FROM confession_slot WHERE church_id = ' . $churchId . " AND slot_date >= '" . $first . "' LIMIT 1")->fetchColumn();
 
 function cf_url(array $q): string { return 'sacrament-confession.php?' . http_build_query(array_filter($q, fn($v) => $v !== '')); }
 
@@ -114,7 +114,7 @@ try {
     $stmt = $pdo->prepare("SELECT notes FROM sacrament_schedules WHERE church_id = ? AND sacrament = 'confession'");
     $stmt->execute([$churchId]);
     $confNotes = trim((string)$stmt->fetchColumn());
-} catch (PDOException $ex) { /* column not added yet: database/confession_notes.sql */ }
+} catch (PDOException $ex) { /* database not reachable */ }
 
 $pageTitle = 'Confession';
 $activeNav = 'services';

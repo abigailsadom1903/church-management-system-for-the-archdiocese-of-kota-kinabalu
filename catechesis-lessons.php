@@ -4,29 +4,35 @@ require __DIR__ . '/config/db.php';
 require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/sacrament_helpers.php';
 require __DIR__ . '/includes/catechesis_helpers.php';
+require __DIR__ . '/includes/catechesis_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
-// Lesson materials of one program. The Church Admin adds and changes them; the Super Admin views them (view only).
-$role = $_SESSION['role'] ?? '';
-if (empty($_SESSION['user_id']) || !in_array($role, ['church_admin', 'super_admin'], true)) {
+// Lesson materials of one program. Who may do what (includes/catechesis_access.php, checked on every request):
+//   Church Admin of the program's parish  - everything
+//   assigned teacher with "Manage lesson materials" - add / edit / publish / reorder / upload, delete only their own lessons
+//   assigned teacher without it, Super Admin - view only (drafts and handouts included)
+if (empty($_SESSION['user_id'])) {
     header('Location: login.php');
     exit;
 }
 if (empty($_SESSION['csrf'])) {
     $_SESSION['csrf'] = bin2hex(random_bytes(32));
 }
-$isSuper = $role === 'super_admin';
-$canEdit = !$isSuper;
 
 $programId = (int)($_GET['program'] ?? $_POST['program'] ?? 0);
-$stmt = $pdo->prepare('SELECT p.*, c.church_name FROM catechesis_programs p JOIN church_info c ON c.church_info_id = p.church_id WHERE p.program_id = ?');
-$stmt->execute([$programId]);
-$program = $stmt->fetch();
-if (!$program || !can_manage_church($pdo, (int)$program['church_id'])) {   // a Church Admin: only their own church's programs
-    header('Location: catechesis-manage.php');
+$program = cat_find_program($pdo, $programId);
+$acc = $program ? cat_access($pdo, $program) : null;
+if (!$program || !cat_can($acc, 'lessons.view')) {   // a Church Admin: own parish only; a teacher: assigned programs only
+    $_SESSION['catechesis_flash'] = 'You do not have access to those lesson materials.';
+    header('Location: ' . (in_array($_SESSION['role'] ?? '', ['church_admin', 'super_admin'], true) ? 'catechesis-manage.php' : 'catechesis.php'));
     exit;
 }
+$canEdit = cat_can($acc, 'lessons.manage');
+$isTeacher = $acc['kind'] === 'teacher';
+$backUrl = $isTeacher ? 'catechesis-teach.php?program=' . $programId : 'catechesis-manage.php';
+/** May this account delete $lesson? Admins: any. Teachers: only the ones they added. */
+$canDelete = fn(array $lesson): bool => $canEdit && (!$isTeacher || ($lesson['created_by_type'] === 'user' && (int)$lesson['created_by_id'] === $acc['id']));
 $self = 'catechesis-lessons.php?program=' . $programId;
 $progName = $program['title'] . ($program['term_label'] ? ' ' . $program['term_label'] : '');
 
@@ -55,8 +61,8 @@ $errors = [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = (string)($_POST['action'] ?? '');
-    if ($isSuper) {
-        $_SESSION['catechesis_flash'] = 'The Super Admin can view lessons but not change them.';
+    if (!$canEdit) {   // Super Admin, or a teacher without "Manage lesson materials": refused even for a hand-made request
+        $_SESSION['catechesis_flash'] = 'You can view these lessons but not change them.';
         header('Location: ' . $self);
         exit;
     }
@@ -85,8 +91,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $pos = $pdo->prepare('SELECT COALESCE(MAX(position), 0) + 1 FROM catechesis_lessons WHERE program_id = ?');
                 $pos->execute([$programId]);
-                $pdo->prepare('INSERT INTO catechesis_lessons (title, summary, body, video_url, is_published, program_id, position) VALUES (?, ?, ?, ?, ?, ?, ?)')
-                    ->execute([...$vals, $programId, (int)$pos->fetchColumn()]);
+                $pdo->prepare('INSERT INTO catechesis_lessons (title, summary, body, video_url, is_published, program_id, position, created_by_type, created_by_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                    ->execute([...$vals, $programId, (int)$pos->fetchColumn(), $acc['type'], $acc['id']]);
                 $lessonId = (int)$pdo->lastInsertId();
             }
             $note = '';
@@ -114,14 +120,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $lesson = find_lesson($pdo, $programId, (int)($_POST['lid'] ?? 0));
         if (!$lesson) {
             $_SESSION['catechesis_flash'] = 'That lesson could not be found.';
+        } elseif ($action === 'delete_lesson' && !$canDelete($lesson)) {
+            $_SESSION['catechesis_flash'] = 'Teachers can delete only the lessons they added. Ask the parish office to remove "' . $lesson['title'] . '", or unpublish it.';
         } elseif ($action === 'delete_lesson') {
-            $pdo->prepare('DELETE FROM catechesis_lessons WHERE lesson_id = ?')->execute([(int)$lesson['lesson_id']]);
+            $pdo->prepare('DELETE FROM catechesis_lessons WHERE lesson_id = ? AND program_id = ?')->execute([(int)$lesson['lesson_id'], $programId]);
             cat_lesson_delete_file($lesson['file']);
             cat_lessons_renumber($pdo, $programId);
             $_SESSION['catechesis_flash'] = '"' . $lesson['title'] . '" was deleted.';
         } elseif ($action === 'publish') {
             $on = $lesson['is_published'] ? 0 : 1;
-            $pdo->prepare('UPDATE catechesis_lessons SET is_published = ? WHERE lesson_id = ?')->execute([$on, (int)$lesson['lesson_id']]);
+            $pdo->prepare('UPDATE catechesis_lessons SET is_published = ? WHERE lesson_id = ? AND program_id = ?')->execute([$on, (int)$lesson['lesson_id'], $programId]);
             $_SESSION['catechesis_flash'] = '"' . $lesson['title'] . '" ' . ($on ? 'is now visible to enrolled students.' : 'is hidden from students (draft).');
         } elseif ($action === 'move') {
             cat_lessons_renumber($pdo, $programId);   // make sure the numbers are 1..n before swapping two of them
@@ -142,6 +150,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $lessons = cat_lessons($pdo, $programId, true);
 $published = count(array_filter($lessons, fn($l) => $l['is_published']));
+// "Added by": teachers by name; the parish team (and lessons from before this was kept) as "Parish office".
+$authorIds = array_unique(array_map(fn($l) => (int)$l['created_by_id'], array_filter($lessons, fn($l) => ($l['created_by_type'] ?? null) === 'user')));
+$authors = [];
+if ($authorIds) {
+    $st = $pdo->prepare('SELECT user_id, user_name FROM user WHERE user_id IN (' . implode(',', array_fill(0, count($authorIds), '?')) . ')');
+    $st->execute(array_values($authorIds));
+    $authors = $st->fetchAll(PDO::FETCH_KEY_PAIR);
+}
+$addedBy = fn(array $l): string => ($l['created_by_type'] ?? null) === 'user' ? ($authors[(int)$l['created_by_id']] ?? 'a former teacher') : 'Parish office';
 
 // how many of the program's students (active or completed) have done each lesson
 $stmt = $pdo->prepare("SELECT enrolment_id FROM catechesis_enrolments WHERE program_id = ? AND status IN ('active', 'completed')");
@@ -166,35 +183,54 @@ $pageTitle = 'Lesson Materials';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="sx-page cat-page cat-lessons-page">
-    <?php back_button('catechesis-manage.php?program=' . $programId, 'Back to program overview'); ?>
-    <div class="cat-ov-head">
-        <header class="page-heading">
-            <h1>Lesson Materials</h1>
-            <p class="cat-ov-title"><?= e($progName) ?></p>
-        </header>
-        <div class="cat-ov-tools">
-            <a class="cat-tool" href="catechesis-learn.php?program=<?= $programId ?>"><?= cat_icon('eye', 15) ?> Preview as student</a>
-            <?php if ($canEdit && $editId === null): ?><a class="cat-tool" href="<?= e($self) ?>&amp;edit=new#lesson-form"><?= cat_icon('plus', 15) ?> Add lesson</a><?php endif; ?>
-        </div>
-    </div>
+<main class="sx-page cat-page lm-page">
+    <?php back_button($backUrl, $isTeacher ? 'Back to my class' : 'Back to all programs'); ?>
 
+    <!-- Header: the program, its numbers and the main actions -->
+    <section class="lm-hero" aria-labelledby="lm-title">
+        <div class="lm-hero-main">
+            <span class="lm-hero-ico" aria-hidden="true"><?= cat_icon('book', 26) ?></span>
+            <div class="lm-hero-text">
+                <p class="lm-kicker">Lesson Materials</p>
+                <h1 id="lm-title"><?= e($progName) ?></h1>
+                <p class="lm-meta">
+                    <span><?= cat_icon('pin', 14) ?> <?= e($program['church_name']) ?></span>
+                    <span><?= cat_icon('calendar', 14) ?> <?= e(cat_schedule_text($program)) ?></span>
+                    <span><?= cat_icon('users', 14) ?> <?= $nStudents ?> <?= $nStudents === 1 ? 'student' : 'students' ?></span>
+                </p>
+            </div>
+            <div class="lm-hero-actions">
+                <a class="lm-btn is-ghost" href="catechesis-learn.php?program=<?= $programId ?>"><?= cat_icon('eye', 15) ?> Preview as student</a>
+                <?php if ($canEdit && $editId === null): ?><a class="lm-btn is-gold" href="<?= e($self) ?>&amp;edit=new#lesson-form"><?= cat_icon('plus', 15) ?> Add lesson</a><?php endif; ?>
+            </div>
+        </div>
+        <dl class="lm-stats">
+            <div><dt>Lessons</dt><dd><?= count($lessons) ?></dd></div>
+            <div><dt>Published</dt><dd><?= $published ?></dd></div>
+            <div><dt>Drafts</dt><dd><?= count($lessons) - $published ?></dd></div>
+            <div class="is-wide"><dt>Average completed</dt><dd><?= $avgDone ?>%</dd><span class="lm-hero-bar" aria-hidden="true"><i style="width: <?= $avgDone ?>%"></i></span></div>
+        </dl>
+    </section>
+    <?php if (!$isTeacher) cat_admin_tabs($programId, 'lessons', ['lessons' => count($lessons)]); ?>
+
+    <?php if ($isTeacher): ?>
+        <p class="chat-tip lm-tip"><?= cat_icon($canEdit ? 'pencil' : 'eye', 15) ?> <span><?= $canEdit
+            ? '<b>Teacher access.</b> You can add lessons, upload handouts and publish them to your students. You can delete only the lessons you added.'
+            : '<b>View only.</b> To add or change lessons, ask the parish office for the &ldquo;Manage lesson materials&rdquo; permission.' ?></span></p>
+    <?php endif; ?>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
     <?php if (isset($errors['form'])): ?><div class="alert info-alert" role="alert"><?= e($errors['form']) ?></div><?php endif; ?>
 
-    <div class="cat-stats">
-        <div class="cat-stat"><small>Lessons</small><b class="c-purple"><?= count($lessons) ?></b></div>
-        <div class="cat-stat"><small>Published</small><b><?= $published ?></b></div>
-        <div class="cat-stat"><small>Avg. Completed</small><b class="c-gold"><?= $avgDone ?>%</b></div>
-    </div>
-
     <?php if ($canEdit && $editId !== null): $fileUrl = $editing && cat_lesson_path($editing['file']); ?>
-        <form method="post" action="<?= e($self) ?>#lesson-form" class="cat-class cat-lesson-form" id="lesson-form" enctype="multipart/form-data" novalidate>
+        <form method="post" action="<?= e($self) ?>#lesson-form" class="cat-class cat-lesson-form lm-form" id="lesson-form" enctype="multipart/form-data" novalidate>
             <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
             <input type="hidden" name="action" value="save_lesson">
             <input type="hidden" name="program" value="<?= $programId ?>">
             <input type="hidden" name="lesson" value="<?= $editing ? (int)$editing['lesson_id'] : 'new' ?>">
-            <div class="cat-class-head"><h2><?= $editing ? 'Edit Lesson ' . (int)$editing['position'] : 'New Lesson' ?></h2></div>
+            <div class="lm-form-head">
+                <span class="lm-hero-ico is-sm" aria-hidden="true"><?= cat_icon($editing ? 'pencil' : 'plus', 18) ?></span>
+                <div><h2><?= $editing ? 'Edit lesson ' . (int)$editing['position'] : 'New lesson' ?></h2><p>Text, a video link, a handout &mdash; or all three.</p></div>
+            </div>
 
             <div class="<?= fc3($errors, 'title') ?>"><label for="ls-title">Title</label><input type="text" id="ls-title" name="title" maxlength="150" value="<?= e($f['title']) ?>" placeholder="e.g. The Creed: I believe in God" required><?= fe3($errors, 'title') ?></div>
             <div class="pfield"><label for="ls-summary">Short summary <span class="opt">(optional, shown in the lesson list)</span></label><input type="text" id="ls-summary" name="summary" maxlength="300" value="<?= e($f['summary']) ?>"></div>
@@ -215,45 +251,69 @@ include __DIR__ . '/includes/header.php';
         </form>
     <?php endif; ?>
 
-    <h2 class="cat-heading is-left">Lessons</h2>
+    <div class="lm-list-head">
+        <h2>Lessons</h2>
+        <p>Students see the published lessons in this order.</p>
+    </div>
     <?php if (!$lessons): ?>
-        <p class="ann-empty">No lessons yet.<?= $canEdit ? ' Use <b>Add lesson</b> to write the first one &mdash; text, a video link, a handout, or all three.' : '' ?></p>
+        <div class="lm-empty">
+            <span class="lm-hero-ico is-soft" aria-hidden="true"><?= cat_icon('book', 26) ?></span>
+            <b>No lessons yet</b>
+            <p><?= $canEdit ? 'Add the first one: lesson text, a video link, a handout, or all three.' : 'Lessons added by the parish office will appear here.' ?></p>
+            <?php if ($canEdit && $editId === null): ?><a class="lm-btn is-primary" href="<?= e($self) ?>&amp;edit=new#lesson-form"><?= cat_icon('plus', 15) ?> Add lesson</a><?php endif; ?>
+        </div>
     <?php else: ?>
-        <ol class="cat-lesson-list">
-            <?php foreach ($lessons as $i => $l): $lid = (int)$l['lesson_id']; $fileLabel = cat_lesson_file_label($l); ?>
-                <li class="cat-lesson-row<?= $l['is_published'] ? '' : ' is-draft' ?><?= $editing && (int)$editing['lesson_id'] === $lid ? ' is-editing' : '' ?>" id="l<?= $lid ?>">
-                    <span class="cat-lesson-no"><?= $i + 1 ?></span>
-                    <div class="cat-lesson-info">
-                        <h3><?= e($l['title']) ?><?php if (!$l['is_published']): ?> <span class="cat-status">Draft</span><?php endif; ?></h3>
-                        <?php if ($l['summary']): ?><p><?= e($l['summary']) ?></p><?php endif; ?>
-                        <ul class="cat-lesson-tags">
+        <ol class="lm-list">
+            <?php foreach ($lessons as $i => $l): $lid = (int)$l['lesson_id']; $fileLabel = cat_lesson_file_label($l);
+                $nDone = (int)($doneBy[$lid] ?? 0); $pct = $nStudents ? (int)round($nDone / $nStudents * 100) : 0; ?>
+                <li class="lm-card<?= $l['is_published'] ? '' : ' is-draft' ?><?= $editing && (int)$editing['lesson_id'] === $lid ? ' is-editing' : '' ?>" id="l<?= $lid ?>">
+                    <span class="lm-no" aria-hidden="true"><?= $i + 1 ?></span>
+                    <div class="lm-body">
+                        <div class="lm-title-row">
+                            <h3><span class="sr-only">Lesson <?= $i + 1 ?>: </span><?= e($l['title']) ?></h3>
+                            <span class="lm-status <?= $l['is_published'] ? 'is-pub' : 'is-draft' ?>"><?= $l['is_published'] ? 'Published' : 'Draft' ?></span>
+                        </div>
+                        <?php if ($l['summary']): ?><p class="lm-summary"><?= e($l['summary']) ?></p><?php endif; ?>
+                        <ul class="lm-tags">
                             <?php if (trim((string)$l['body']) !== ''): ?><li><?= cat_icon('book', 13) ?> Reading</li><?php endif; ?>
                             <?php if ($l['video_url']): ?><li><?= cat_icon('play', 13) ?> Video</li><?php endif; ?>
-                            <?php if ($fileLabel): ?><li><?= cat_icon('file', 13) ?> <?= e($fileLabel) ?></li><?php endif; ?>
-                            <?php if ($l['is_published']): ?><li class="is-done"><?= cat_icon('check', 13) ?> <?= (int)($doneBy[$lid] ?? 0) ?> of <?= $nStudents ?> <?= $nStudents === 1 ? 'student' : 'students' ?> done</li><?php endif; ?>
+                            <?php if ($fileLabel): ?><li><a href="catechesis-lesson-file.php?id=<?= $lid ?>" target="_blank" rel="noopener" title="Open the handout"><?= cat_icon('file', 13) ?> <?= e($fileLabel) ?></a></li><?php endif; ?>
+                            <li class="is-by"><?= cat_icon('users', 13) ?> <?= e($addedBy($l)) ?></li>
                         </ul>
+                        <?php if ($l['is_published'] && $nStudents): ?>
+                            <div class="lm-progress">
+                                <span class="lm-bar" role="progressbar" aria-valuenow="<?= $pct ?>" aria-valuemin="0" aria-valuemax="100" aria-label="Students who finished this lesson"><i style="width: <?= $pct ?>%"></i></span>
+                                <small><?= $nDone ?> of <?= $nStudents ?> <?= $nStudents === 1 ? 'student' : 'students' ?> done</small>
+                            </div>
+                        <?php elseif (!$l['is_published']): ?>
+                            <p class="lm-hidden-note">Not visible to students yet.</p>
+                        <?php endif; ?>
                     </div>
-                    <div class="cat-lesson-tools">
-                        <a class="cat-icon-btn" href="catechesis-learn.php?program=<?= $programId ?>&amp;lesson=<?= $lid ?>" aria-label="Preview <?= e($l['title']) ?>" title="Preview"><?= cat_icon('eye', 14) ?></a>
+                    <div class="lm-actions">
+                        <a class="lm-act" href="catechesis-learn.php?program=<?= $programId ?>&amp;lesson=<?= $lid ?>" title="Preview as a student"><?= cat_icon('eye', 14) ?> <span>Preview</span></a>
                         <?php if ($canEdit): ?>
-                            <?php foreach (['up' => $i > 0, 'down' => $i < count($lessons) - 1] as $dir => $ok): ?>
-                                <form method="post" action="<?= e($self) ?>" class="inline-form">
-                                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="move">
-                                    <input type="hidden" name="program" value="<?= $programId ?>"><input type="hidden" name="lid" value="<?= $lid ?>"><input type="hidden" name="dir" value="<?= $dir ?>">
-                                    <button type="submit" class="cat-icon-btn" aria-label="Move <?= e($l['title']) ?> <?= $dir ?>" title="Move <?= $dir ?>"<?= $ok ? '' : ' disabled' ?>><?= cat_icon($dir, 14) ?></button>
-                                </form>
-                            <?php endforeach; ?>
+                            <a class="lm-act" href="<?= e($self) ?>&amp;edit=<?= $lid ?>#lesson-form"><?= cat_icon('pencil', 14) ?> <span>Edit</span></a>
                             <form method="post" action="<?= e($self) ?>" class="inline-form">
                                 <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="publish">
                                 <input type="hidden" name="program" value="<?= $programId ?>"><input type="hidden" name="lid" value="<?= $lid ?>">
-                                <button type="submit" class="cat-tool cat-pub"><?= $l['is_published'] ? 'Unpublish' : 'Publish' ?></button>
+                                <button type="submit" class="lm-act <?= $l['is_published'] ? '' : 'is-go' ?>"><?= cat_icon($l['is_published'] ? 'back' : 'check', 14) ?> <span><?= $l['is_published'] ? 'Unpublish' : 'Publish' ?></span></button>
                             </form>
-                            <a class="cat-icon-btn" href="<?= e($self) ?>&amp;edit=<?= $lid ?>#lesson-form" aria-label="Edit <?= e($l['title']) ?>" title="Edit"><?= cat_icon('pencil', 14) ?></a>
-                            <form method="post" action="<?= e($self) ?>" class="inline-form">
-                                <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="delete_lesson">
-                                <input type="hidden" name="program" value="<?= $programId ?>"><input type="hidden" name="lid" value="<?= $lid ?>">
-                                <button type="submit" class="cat-icon-btn is-del" data-confirm="Delete &quot;<?= e($l['title']) ?>&quot;? Its handout and the students' progress on it go too. This cannot be undone." aria-label="Delete <?= e($l['title']) ?>" title="Delete"><?= cat_icon('trash', 14) ?></button>
-                            </form>
+                            <span class="lm-move" role="group" aria-label="Order">
+                                <?php foreach (['up' => $i > 0, 'down' => $i < count($lessons) - 1] as $dir => $ok): ?>
+                                    <form method="post" action="<?= e($self) ?>" class="inline-form">
+                                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="move">
+                                        <input type="hidden" name="program" value="<?= $programId ?>"><input type="hidden" name="lid" value="<?= $lid ?>"><input type="hidden" name="dir" value="<?= $dir ?>">
+                                        <button type="submit" aria-label="Move <?= e($l['title']) ?> <?= $dir ?>" title="Move <?= $dir ?>"<?= $ok ? '' : ' disabled' ?>><?= cat_icon($dir, 14) ?></button>
+                                    </form>
+                                <?php endforeach; ?>
+                            </span>
+                            <?php if ($canDelete($l)): ?>
+                                <form method="post" action="<?= e($self) ?>" class="inline-form">
+                                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>"><input type="hidden" name="action" value="delete_lesson">
+                                    <input type="hidden" name="program" value="<?= $programId ?>"><input type="hidden" name="lid" value="<?= $lid ?>">
+                                    <button type="submit" class="lm-act is-danger" data-confirm="Delete &quot;<?= e($l['title']) ?>&quot;? Its handout and the students' progress on it go too. This cannot be undone." aria-label="Delete <?= e($l['title']) ?>" title="Delete"><?= cat_icon('trash', 14) ?></button>
+                                </form>
+                            <?php endif; ?>
                         <?php endif; ?>
                     </div>
                 </li>

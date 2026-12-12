@@ -72,11 +72,10 @@ function e(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8')
 // One-click demo logins, shown only when running on this computer (never on a real server).
 $isLocal = in_array($_SERVER['SERVER_NAME'] ?? '', ['localhost', '127.0.0.1', '::1'], true);
 $demoAccounts = [
-    ['role' => 'super_admin',  'label' => 'Super Admin',  'email' => 'superadmin@akk.org'],
-    ['role' => 'church_admin', 'label' => 'Church Admin', 'email' => 'admin.sacredheart@akk.org'],
-    ['role' => 'user',         'label' => 'Public User',  'email' => 'demo.user@example.com'],
+    ['role' => 'super_admin',  'label' => 'Super Admin',  'email' => 'superadmin@akk.org',        'password' => 'Password123!'],
+    ['role' => 'church_admin', 'label' => 'Church Admin', 'email' => 'admin.sacredheart@akk.org', 'password' => 'Test1234#'],
+    ['role' => 'user',         'label' => 'Public User',  'email' => 'demo.user@example.com',     'password' => 'Password123!'],
 ];
-$demoPassword = 'Password123!';
 
 $pageTitle = 'Sign In';
 $activeNav = 'auth';   // the menu underlines "Login/ Register" here, not Home
@@ -147,7 +146,7 @@ include __DIR__ . '/includes/header.php';
                         <button type="button" class="demo-btn"
                                 data-role="<?= e($d['role']) ?>"
                                 data-email="<?= e($d['email']) ?>"
-                                data-password="<?= e($demoPassword) ?>">
+                                data-password="<?= e($d['password']) ?>">
                             <?= e($d['label']) ?>
                         </button>
                     <?php endforeach; ?>

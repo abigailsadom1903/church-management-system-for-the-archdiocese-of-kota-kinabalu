@@ -7,6 +7,7 @@ require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/event_helpers.php';
 require __DIR__ . '/includes/liturgical.php';
 require __DIR__ . '/includes/calendar_ai.php';
+require __DIR__ . '/includes/event_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -143,7 +144,8 @@ if ($view === 'calendar') {
     // The numbers at the top: events that take registrations, sign-ups, and the people they cover.
     $churchSql = $churchId > 0 ? ' AND e.church_id = ?' : '';
     $stmt = $pdo->prepare(
-        'SELECT COUNT(DISTINCT e.event_id) AS events, COUNT(r.registration_id) AS registrants, COALESCE(SUM(r.people), 0) AS participants
+        'SELECT COUNT(DISTINCT e.event_id) AS events, COUNT(r.registration_id) AS registrants, COALESCE(SUM(r.people), 0) AS participants,
+                COALESCE(SUM(CASE WHEN r.checked_in_at IS NOT NULL THEN r.people ELSE 0 END), 0) AS arrived
            FROM events e LEFT JOIN event_registrations r ON r.event_id = e.event_id
           WHERE e.registration_required = 1 AND e.repeat_weekly = 0' . $churchSql
     );
@@ -160,7 +162,9 @@ if ($view === 'calendar') {
     }
 
     $stmt = $pdo->prepare(
-        'SELECT e.*, c.church_name, COUNT(r.registration_id) AS regs, COALESCE(SUM(r.people), 0) AS people
+        'SELECT e.*, c.church_name, COUNT(r.registration_id) AS regs, COALESCE(SUM(r.people), 0) AS people,
+                COALESCE(SUM(CASE WHEN r.checked_in_at IS NOT NULL THEN r.people ELSE 0 END), 0) AS arrived,
+                (SELECT COUNT(*) FROM event_organizers o WHERE o.event_id = e.event_id AND o.revoked_at IS NULL) AS organizers
            FROM events e JOIN church_info c ON c.church_info_id = e.church_id
       LEFT JOIN event_registrations r ON r.event_id = e.event_id
           WHERE e.registration_required = 1 AND e.repeat_weekly = 0' . $scopeSql . '
@@ -168,6 +172,8 @@ if ($view === 'calendar') {
     );
     $stmt->execute($sp);
     $regEvents = $stmt->fetchAll();
+    // Unread community-chat messages per event, for the admin looking at this list.
+    $chatUnread = ($isSuper || $isChurchAdmin) ? ev_chat_unread($pdo, array_column($regEvents, 'event_id'), 'admin', (int)$_SESSION['user_id']) : [];
 
     $stmt = $pdo->prepare(
         'SELECT e.*, c.church_name FROM events e JOIN church_info c ON c.church_info_id = e.church_id
@@ -269,41 +275,55 @@ $tabs = function () use ($showManageTab, $view): void {
     </nav>
 <?php };
 
-/** One event that takes registrations: counts, Manage button, and an expandable details panel. */
-$renderRegRow = function (array $ev) use ($q): void {
-    $rid = 'x' . (int)$ev['event_id'];
-    $cls = event_type_class($ev['event_type']); ?>
-    <article class="mg-row <?= $cls ?>">
+/** One event that takes registrations: date, places filled, check-in, Manage, and a "more" menu. */
+$chatUnread ??= [];
+$renderRegRow = function (array $ev) use ($q, $chatUnread, $today): void {
+    $cls = event_type_class($ev['event_type']);
+    $ts = strtotime($ev['shown_date']);
+    $people = (int)$ev['people']; $cap = (int)$ev['capacity']; $arrived = (int)($ev['arrived'] ?? 0);
+    $pct = $cap ? min(100, round($people / $cap * 100)) : null;
+    $started = $ev['shown_date'] <= $today;
+    $unread = $ev['can_manage'] ? ($chatUnread[(int)$ev['event_id']] ?? 0) : 0; ?>
+    <article class="mg-row emx-row <?= $cls ?><?= $cap && $people >= $cap ? ' is-full' : '' ?>">
+        <div class="ev-badge emx-date" aria-label="<?= e(date('j F Y', $ts)) ?>"><span><?= e(strtoupper(date('M', $ts))) ?></span><b><?= (int)date('j', $ts) ?></b><small><?= e(date('D', $ts)) ?></small></div>
         <div class="mg-main">
             <h3><a href="event.php?id=<?= (int)$ev['event_id'] ?>"><?= e($ev['title']) ?></a> <span class="ev-tag <?= $cls ?>"><?= e($ev['event_type']) ?></span></h3>
             <p class="ev-meta">
-                <span><?= ev_icon('calendar', 14) ?> <?= e(date('D, M j, Y', strtotime($ev['shown_date']))) ?></span>
-                <?php if ($ev['location']): ?><span><?= ev_icon('pin', 14) ?> <?= e($ev['location']) ?></span><?php endif; ?>
                 <span><?= ev_icon('clock', 14) ?> <?= e(event_time_text($ev)) ?></span>
+                <?php if ($ev['location']): ?><span><?= ev_icon('pin', 14) ?> <?= e($ev['location']) ?></span><?php endif; ?>
+                <?php if ((int)$ev['organizers']): ?><span><?= ev_icon('user', 14) ?> <?= (int)$ev['organizers'] ?> <?= (int)$ev['organizers'] === 1 ? 'organizer' : 'organizers' ?></span><?php endif; ?>
             </p>
             <?= countdown_badge($ev, $ev['shown_date']) ?>
         </div>
-        <div class="mg-counts">
-            <span class="mg-count"><b><?= (int)$ev['regs'] ?></b><small>Registered</small></span>
-            <span class="mg-count"><b><?= (int)$ev['people'] ?><?= $ev['capacity'] ? '<i>/' . (int)$ev['capacity'] . '</i>' : '' ?></b><small>Participants</small></span>
+        <div class="emx-fill">
+            <div class="emx-fill-top"><b><?= $people ?></b><?= $cap ? '<i>/ ' . $cap . '</i>' : '' ?><span><?= $people === 1 ? 'person' : 'people' ?> &middot; <?= (int)$ev['regs'] ?> <?= (int)$ev['regs'] === 1 ? 'sign-up' : 'sign-ups' ?></span></div>
+            <i class="emx-bar"><i style="width: <?= $pct ?? ($people ? 100 : 0) ?>%"></i></i>
+            <small><?= $cap ? ($people >= $cap ? 'Full' : ($cap - $people) . ' ' . ($cap - $people === 1 ? 'place' : 'places') . ' left') : 'No limit' ?>
+                <?php if ($started || $arrived): ?> &middot; <span class="emx-in"><?= ev_icon('check', 11) ?> <?= $arrived ?> checked in</span><?php endif; ?></small>
         </div>
-        <?php if ($ev['can_manage']): ?>
-            <a class="btn-manage" href="event-participants.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('users', 15) ?> Manage</a>
-        <?php endif; ?>
-        <button type="button" class="ico-btn rg-toggle" aria-expanded="false" aria-controls="<?= $rid ?>" title="Details" aria-label="Details for <?= e($ev['title']) ?>"><?= ev_icon('down', 16) ?></button>
-        <div class="mg-more" id="<?= $rid ?>" hidden>
-            <?php if ($ev['description']): ?><p><?= nl2br(e($ev['description'])) ?></p><?php endif; ?>
-            <p class="mg-church"><?= ev_icon('church', 14) ?> <?= e($ev['church_name']) ?><?= $ev['capacity'] ? ' &middot; ' . (int)$ev['capacity'] . ' places' : ' &middot; unlimited places' ?></p>
+        <div class="emx-acts">
             <?php if ($ev['can_manage']): ?>
-                <form method="post" action="<?= cal_url(['view' => 'manage']) ?>" class="mg-actions">
-                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                    <input type="hidden" name="action" value="delete_event">
-                    <input type="hidden" name="id" value="<?= (int)$ev['event_id'] ?>">
-                    <a class="btn-new" href="event.php?id=<?= (int)$ev['event_id'] ?>">View page</a>
-                    <a class="btn-new" href="event-form.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('pencil', 14) ?> Edit</a>
-                    <button type="submit" class="btn-danger sm" data-confirm="Delete this event and its <?= (int)$ev['regs'] ?> registrations? This cannot be undone."><?= ev_icon('trash', 14) ?> Delete</button>
-                </form>
+                <?php if ($unread): ?><a class="btn-new btn-org emx-chat" href="event-chat.php?id=<?= (int)$ev['event_id'] ?>" title="<?= $unread ?> unread messages"><?= ev_icon('mail', 14) ?> Chat <span class="chat-unread"><?= $unread > 99 ? '99+' : $unread ?></span></a><?php endif; ?>
+                <a class="btn-manage" href="event-participants.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('users', 15) ?> Manage</a>
             <?php endif; ?>
+            <details class="emx-menu">
+                <summary class="ico-btn" aria-label="More for <?= e($ev['title']) ?>" title="More"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></summary>
+                <div class="emx-pop">
+                    <a href="event.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('calendar', 14) ?> View event page</a>
+                    <?php if ($ev['can_manage']): ?>
+                        <a href="event-form.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('pencil', 14) ?> Edit event</a>
+                        <a href="event-organizers.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('user', 14) ?> Organizers<?= (int)$ev['organizers'] ? ' <em>' . (int)$ev['organizers'] . '</em>' : '' ?></a>
+                        <?php if (!$unread): ?><a href="event-chat.php?id=<?= (int)$ev['event_id'] ?>"><?= ev_icon('mail', 14) ?> Community chat</a><?php endif; ?>
+                        <form method="post" action="<?= cal_url(['view' => 'manage']) ?>">
+                            <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                            <input type="hidden" name="action" value="delete_event">
+                            <input type="hidden" name="id" value="<?= (int)$ev['event_id'] ?>">
+                            <button type="submit" class="is-danger" data-confirm="Delete this event and its <?= (int)$ev['regs'] ?> registrations? This cannot be undone."><?= ev_icon('trash', 14) ?> Delete event</button>
+                        </form>
+                    <?php endif; ?>
+                    <p class="emx-pop-note"><?= ev_icon('church', 13) ?> <?= e($ev['church_name']) ?></p>
+                </div>
+            </details>
         </div>
     </article>
 <?php };
@@ -578,7 +598,7 @@ include __DIR__ . '/includes/header.php';
             </form>
         <?php endif; ?>
     </div>
-    <section class="ev-manage">
+    <section class="ev-manage emx">
         <div class="mg-top">
             <h1>Event Management</h1>
             <div class="mg-top-tools">
@@ -587,39 +607,94 @@ include __DIR__ . '/includes/header.php';
             </div>
         </div>
 
-        <div class="mg-stats">
-            <div class="mg-stat"><span>Events with Registration</span><b class="c-purple"><?= (int)$stats['events'] ?></b></div>
-            <div class="mg-stat"><span>Total Registrants</span><b class="c-green"><?= (int)$stats['registrants'] ?></b></div>
-            <div class="mg-stat"><span>Total Participants</span><b class="c-indigo"><?= (int)$stats['participants'] ?></b></div>
+        <?php
+        $partic = (int)$stats['participants']; $arrivedAll = (int)$stats['arrived'];
+        // Weekly Masses grouped by their day ("Sundays: 7:30 AM Mandarin, 9:30 AM English ..."); other events stay as rows.
+        $massDays = []; $otherRows = [];
+        foreach ($otherUpcoming as $ev) {
+            if ($ev['category'] === 'mass' && $ev['repeat_weekly']) $massDays[(int)date('w', strtotime($ev['event_date']))][] = $ev;
+            else $otherRows[] = $ev;
+        }
+        ksort($massDays);
+        foreach ($massDays as &$list) usort($list, fn($a, $b) => strcmp((string)$a['start_time'], (string)$b['start_time']) ?: strcmp($a['church_name'], $b['church_name']));
+        unset($list);
+        $massCount = array_sum(array_map('count', $massDays));
+        ?>
+        <div class="emx-kpis">
+            <div class="emx-kpi"><span class="emx-kpi-ico is-purple"><?= ev_icon('calendar', 18) ?></span><div><small>Upcoming with registration</small><b><?= count($regUpcoming) ?></b><em><?= (int)$stats['events'] ?> in all</em></div></div>
+            <div class="emx-kpi"><span class="emx-kpi-ico is-green"><?= ev_icon('user', 18) ?></span><div><small>Sign-ups</small><b><?= (int)$stats['registrants'] ?></b><em>registrations made</em></div></div>
+            <div class="emx-kpi"><span class="emx-kpi-ico is-indigo"><?= ev_icon('users', 18) ?></span><div><small>People coming</small><b><?= $partic ?></b><em>including family &amp; groups</em></div></div>
+            <div class="emx-kpi"><span class="emx-kpi-ico is-gold"><?= ev_icon('check', 18) ?></span><div><small>Checked in</small><b><?= $arrivedAll ?> <i><?= $partic ? round($arrivedAll / $partic * 100) . '%' : '' ?></i></b><em>scanned at the door</em></div></div>
         </div>
 
-        <form method="get" action="events.php" class="mg-search" role="search">
-            <input type="hidden" name="view" value="manage">
-            <input type="hidden" name="church" value="<?= $churchId ?>">
-            <?= ev_icon('search', 16) ?>
-            <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search events or participants..." aria-label="Search events or participants" maxlength="100">
-            <?php if ($q !== ''): ?><a href="<?= cal_url(['view' => 'manage']) ?>" class="mg-clear">Clear</a><?php endif; ?>
-        </form>
+        <div class="emx-bar-row">
+            <nav class="emx-tabs" role="tablist" aria-label="Show">
+                <button type="button" role="tab" class="is-on" data-pane="up" aria-selected="true">Upcoming <span><?= count($regUpcoming) ?></span></button>
+                <button type="button" role="tab" data-pane="past" aria-selected="false">Past <span><?= count($regPast) ?></span></button>
+                <button type="button" role="tab" data-pane="mass" aria-selected="false">Masses &amp; other <span><?= $massCount + count($otherRows) ?></span></button>
+            </nav>
+            <form method="get" action="events.php" class="mg-search" role="search">
+                <input type="hidden" name="view" value="manage">
+                <input type="hidden" name="church" value="<?= $churchId ?>">
+                <?= ev_icon('search', 16) ?>
+                <input type="search" name="q" value="<?= e($q) ?>" placeholder="Search events or participants..." aria-label="Search events or participants" maxlength="100">
+                <?php if ($q !== ''): ?><a href="<?= cal_url(['view' => 'manage']) ?>" class="mg-clear">Clear</a><?php endif; ?>
+            </form>
+        </div>
 
         <?php if ($q !== ''): ?><p class="bul-found"><?= count($regUpcoming) + count($regPast) + count($otherUpcoming) + count($otherPast) ?> matching events for &ldquo;<?= e($q) ?>&rdquo;</p><?php endif; ?>
 
-        <?php if (!$regUpcoming && !$regPast): ?>
-            <p class="ann-empty"><?= $q !== '' ? 'No events with registration match your search.' : 'No events with registration yet. Create an event and tick &ldquo;Requires Registration&rdquo;.' ?></p>
-        <?php endif; ?>
-        <?php if ($regUpcoming): ?><div class="mg-list"><?php foreach ($regUpcoming as $ev) $renderRegRow($ev); ?></div><?php endif; ?>
-        <?php if ($regPast): ?>
-            <h2 class="ann-heading ann-heading-sub">Past events with registration</h2>
-            <div class="mg-list is-past"><?php foreach ($regPast as $ev) $renderRegRow($ev); ?></div>
-        <?php endif; ?>
+        <div class="emx-pane" data-pane="up">
+            <?php if ($regUpcoming): ?><div class="mg-list"><?php foreach ($regUpcoming as $ev) $renderRegRow($ev); ?></div>
+            <?php else: ?><div class="emx-empty"><?= ev_icon('calendar', 22) ?><b><?= $q !== '' ? 'No upcoming events match your search' : 'No upcoming events with registration' ?></b><p>Create an event and tick &ldquo;Requires Registration&rdquo; to take sign-ups.</p></div><?php endif; ?>
+        </div>
 
-        <?php if ($otherUpcoming || $otherPast): ?>
-            <h2 class="ann-heading ann-heading-sub">Mass schedules &amp; events without registration</h2>
-            <div class="ev-list"><?php foreach ($otherUpcoming as $ev) $renderOtherRow($ev); ?></div>
+        <div class="emx-pane" data-pane="past">
+            <h2 class="ann-heading ann-heading-sub emx-nojs">Past events with registration</h2>
+            <?php if ($regPast): ?><div class="mg-list is-past"><?php foreach ($regPast as $ev) $renderRegRow($ev); ?></div>
+            <?php else: ?><div class="emx-empty"><?= ev_icon('clock', 22) ?><b>No past events yet</b></div><?php endif; ?>
+        </div>
+
+        <div class="emx-pane" data-pane="mass">
+            <h2 class="ann-heading ann-heading-sub emx-nojs">Mass schedules &amp; events without registration</h2>
+            <?php if ($massDays): ?>
+                <div class="emx-masses">
+                    <?php foreach ($massDays as $dow => $list): ?>
+                        <section class="emx-mday">
+                            <h3><?= e(['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][$dow]) ?> <span><?= count($list) ?> <?= count($list) === 1 ? 'Mass' : 'Masses' ?></span></h3>
+                            <ul>
+                                <?php foreach ($list as $ev): $lang = cal_language($ev['title']); ?>
+                                    <li>
+                                        <b class="emx-mtime"><?= e(fmt_time($ev['start_time'])) ?></b>
+                                        <span class="emx-mt"><a href="event.php?id=<?= (int)$ev['event_id'] ?>&amp;date=<?= e($ev['shown_date']) ?>"><?= e(preg_replace('/\s*\([^)]*\)\s*$/', '', $ev['title'])) ?></a>
+                                            <?php if ($lang): ?><em class="emx-lang"><?= e($lang) ?></em><?php endif; ?>
+                                            <small><?= e($ev['location'] ?: $ev['church_name']) ?><?= $churchId === 0 ? ' &middot; ' . e($ev['church_name']) : '' ?></small></span>
+                                        <?php if ($ev['can_manage']): ?>
+                                            <form method="post" action="<?= cal_url(['view' => 'manage']) ?>" class="ev-actions">
+                                                <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                                                <input type="hidden" name="action" value="delete_event">
+                                                <input type="hidden" name="id" value="<?= (int)$ev['event_id'] ?>">
+                                                <a class="ico-btn sm" href="event-form.php?id=<?= (int)$ev['event_id'] ?>" title="Edit" aria-label="Edit <?= e($ev['title']) ?>"><?= ev_icon('pencil', 14) ?></a>
+                                                <button type="submit" class="ico-btn sm danger" data-confirm="Delete this Mass time? This cannot be undone." title="Delete" aria-label="Delete <?= e($ev['title']) ?>"><?= ev_icon('trash', 14) ?></button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        </section>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+            <?php if ($otherRows): ?>
+                <h2 class="ann-heading ann-heading-sub">Other events</h2>
+                <div class="ev-list"><?php foreach ($otherRows as $ev) $renderOtherRow($ev); ?></div>
+            <?php endif; ?>
             <?php if ($otherPast): ?>
                 <h2 class="ann-heading ann-heading-sub">Past events</h2>
                 <div class="ev-list is-past"><?php foreach ($otherPast as $ev) $renderOtherRow($ev); ?></div>
             <?php endif; ?>
-        <?php endif; ?>
+            <?php if (!$massDays && !$otherRows && !$otherPast): ?><div class="emx-empty"><?= ev_icon('church', 22) ?><b>No Mass times or other events</b></div><?php endif; ?>
+        </div>
     </section>
 <?php endif; ?>
 </main>
@@ -668,6 +743,24 @@ document.querySelectorAll('.cx-cell[data-href]').forEach(function (cell) {
 var calChurch = document.getElementById('cal-church');   // not there for a church admin (fixed church)
 if (calChurch) calChurch.addEventListener('change', function () {
     document.getElementById('cal-church-form').submit();
+});
+// Event Management tabs: Upcoming / Past / Masses & other. While searching, every section stays visible.
+(function () {
+    var tabs = document.querySelectorAll('.emx-tabs [data-pane]'), panes = document.querySelectorAll('.emx-pane');
+    if (!tabs.length || document.querySelector('.mg-search input[name=q]').value) return;
+    document.querySelector('.emx').classList.add('has-tabs');
+    function show(name) {
+        tabs.forEach(function (t) { var on = t.dataset.pane === name; t.classList.toggle('is-on', on); t.setAttribute('aria-selected', on); });
+        panes.forEach(function (p) { p.hidden = p.dataset.pane !== name; });
+        try { sessionStorage.setItem('emx-tab', name); } catch (e) {}
+    }
+    tabs.forEach(function (t) { t.addEventListener('click', function () { show(t.dataset.pane); }); });
+    var saved = null; try { saved = sessionStorage.getItem('emx-tab'); } catch (e) {}
+    show(saved && document.querySelector('.emx-pane[data-pane="' + saved + '"]') ? saved : 'up');
+})();
+// "More" menus: only one open at a time, and a click elsewhere closes it.
+document.addEventListener('click', function (ev) {
+    document.querySelectorAll('.emx-menu[open]').forEach(function (m) { if (!m.contains(ev.target)) m.removeAttribute('open'); });
 });
 document.querySelectorAll('.rg-toggle').forEach(function (btn) {
     btn.addEventListener('click', function () {

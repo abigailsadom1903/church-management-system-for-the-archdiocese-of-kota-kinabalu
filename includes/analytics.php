@@ -83,27 +83,30 @@ function an_data(PDO $pdo, ?int $churchId, int $months): array
         "SELECT SUM(CASE WHEN created_at >= $start THEN amount ELSE 0 END) AS cur,
                 SUM(CASE WHEN created_at >= $prev AND created_at < $start THEN amount ELSE 0 END) AS prev,
                 COUNT(DISTINCT CASE WHEN created_at >= $start THEN donor_email END) AS donors
-           FROM donations WHERE {$in('church_id')} AND status = 'approved'");
+           FROM financial_records WHERE record_type = 'donation' AND {$in('church_id')} AND status = 'approved'");
     $d['donations_monthly'] = $monthly(an_rows($pdo,
-        "SELECT DATE_FORMAT(created_at, '%Y-%m') AS ym, SUM(amount) AS v FROM donations
-          WHERE {$in('church_id')} AND status = 'approved' AND created_at >= $start GROUP BY ym"));
+        "SELECT DATE_FORMAT(created_at, '%Y-%m') AS ym, SUM(amount) AS v FROM financial_records
+          WHERE record_type = 'donation' AND {$in('church_id')} AND status = 'approved' AND created_at >= $start GROUP BY ym"));
     $d['donation_purposes'] = array_map(fn($r) => ['label' => $r['purpose'], 'value' => (float)$r['v'], 'note' => $r['n'] . ' gift' . ($r['n'] == 1 ? '' : 's')], an_rows($pdo,
-        "SELECT purpose, SUM(amount) AS v, COUNT(*) AS n FROM donations
-          WHERE {$in('church_id')} AND status = 'approved' AND created_at >= $start GROUP BY purpose ORDER BY v DESC LIMIT 8"));
+        "SELECT purpose, SUM(amount) AS v, COUNT(*) AS n FROM financial_records
+          WHERE record_type = 'donation' AND {$in('church_id')} AND status = 'approved' AND created_at >= $start GROUP BY purpose ORDER BY v DESC LIMIT 8"));
     $st = an_one($pdo, "SELECT SUM(status = 'approved') AS a, SUM(status = 'pending') AS p, SUM(status = 'rejected') AS r
-                          FROM donations WHERE {$in('church_id')} AND created_at >= $start");
+                          FROM financial_records WHERE record_type = 'donation' AND {$in('church_id')} AND created_at >= $start");
     $d['donation_status'] = [['Approved', (int)($st['a'] ?? 0), 'is-good'], ['Waiting for review', (int)($st['p'] ?? 0), 'is-warn'], ['Rejected', (int)($st['r'] ?? 0), 'is-bad']];
     $d['collections'] = an_one($pdo,
         "SELECT SUM(CASE WHEN week_date >= $start THEN amount ELSE 0 END) AS cur,
                 SUM(CASE WHEN week_date >= $prev AND week_date < $start THEN amount ELSE 0 END) AS prev
-           FROM weekly_collections WHERE {$in('church_id')}");
+           FROM financial_records WHERE record_type = 'collection' AND {$in('church_id')}");
     $d['collections_monthly'] = $monthly(an_rows($pdo,
-        "SELECT DATE_FORMAT(week_date, '%Y-%m') AS ym, SUM(amount) AS v FROM weekly_collections
-          WHERE {$in('church_id')} AND week_date >= $start AND week_date <= CURDATE() GROUP BY ym"));
+        "SELECT DATE_FORMAT(week_date, '%Y-%m') AS ym, SUM(amount) AS v FROM financial_records
+          WHERE record_type = 'collection' AND {$in('church_id')} AND week_date >= $start AND week_date <= CURDATE() GROUP BY ym"));
 
     // ---- Sacrament applications (drafts are not counted: nobody has sent them yet)
     $sent = "COALESCE(submitted_at, created_at)";
     $d['sacraments'] = an_one($pdo, "SELECT {$period($sent)} FROM sacrament_applications WHERE {$in('church_id')} AND status <> 'draft'");
+    $d['sacraments_monthly'] = $monthly(an_rows($pdo,
+        "SELECT DATE_FORMAT($sent, '%Y-%m') AS ym, COUNT(*) AS v FROM sacrament_applications
+          WHERE {$in('church_id')} AND status <> 'draft' AND $sent >= $start GROUP BY ym"));
     $d['sacrament_types'] = array_map(fn($r) => ['label' => SACRAMENTS[$r['sacrament']][0] ?? ucfirst($r['sacrament']), 'value' => (float)$r['v']], an_rows($pdo,
         "SELECT sacrament, COUNT(*) AS v FROM sacrament_applications
           WHERE {$in('church_id')} AND status <> 'draft' AND $sent >= $start GROUP BY sacrament ORDER BY v DESC"));
@@ -114,6 +117,9 @@ function an_data(PDO $pdo, ?int $churchId, int $months): array
 
     // ---- Pastoral care requests
     $d['pastoral'] = an_one($pdo, "SELECT {$period($sent)} FROM pastoral_requests WHERE {$in('church_id')} AND status <> 'draft'");
+    $d['pastoral_monthly'] = $monthly(an_rows($pdo,
+        "SELECT DATE_FORMAT($sent, '%Y-%m') AS ym, COUNT(*) AS v FROM pastoral_requests
+          WHERE {$in('church_id')} AND status <> 'draft' AND $sent >= $start GROUP BY ym"));
     $byService = [];
     foreach (an_rows($pdo,
         "SELECT p.service, ps.title, COUNT(*) AS v FROM pastoral_requests p
@@ -136,6 +142,9 @@ function an_data(PDO $pdo, ?int $churchId, int $months): array
         "SELECT SUM(CASE WHEN r.created_at >= $start THEN r.people ELSE 0 END) AS cur,
                 SUM(CASE WHEN r.created_at >= $prev AND r.created_at < $start THEN r.people ELSE 0 END) AS prev
            FROM event_registrations r JOIN events e ON e.event_id = r.event_id WHERE {$in('e.church_id')}");
+    $d['events_monthly'] = $monthly(an_rows($pdo,
+        "SELECT DATE_FORMAT(r.created_at, '%Y-%m') AS ym, SUM(r.people) AS v FROM event_registrations r JOIN events e ON e.event_id = r.event_id
+          WHERE {$in('e.church_id')} AND r.created_at >= $start GROUP BY ym"));
     $d['events_upcoming'] = (int)(an_one($pdo,
         "SELECT COUNT(*) AS n FROM events WHERE {$in('church_id')}
             AND (event_date >= CURDATE() OR (repeat_weekly = 1 AND (repeat_until IS NULL OR repeat_until >= CURDATE())))")['n'] ?? 0);
@@ -156,9 +165,9 @@ function an_data(PDO $pdo, ?int $churchId, int $months): array
     $d['catechesis'] = an_one($pdo,
         "SELECT SUM(status = 'active') AS active, SUM(status = 'completed') AS completed FROM catechesis_enrolments WHERE {$in('church_id')}");
     $att = an_one($pdo,
-        "SELECT SUM(a.status = 'present') AS present, COUNT(*) AS marked FROM catechesis_attendance a
+        "SELECT SUM(a.status = 'present') AS present, COUNT(*) AS marked FROM catechesis_attendance_records a
            JOIN catechesis_enrolments e ON e.enrolment_id = a.enrolment_id
-          WHERE {$in('e.church_id')} AND a.session_date >= $start");
+          WHERE a.record_type = 'attendance' AND {$in('e.church_id')} AND a.session_date >= $start");
     $d['attendance_rate'] = !empty($att['marked']) ? (int)round($att['present'] / $att['marked'] * 100) : null;
     $d['programs'] = array_map(fn($r) => [
         'label' => $r['title'] . ($r['term_label'] ? ' (' . $r['term_label'] . ')' : ''),
@@ -179,8 +188,8 @@ function an_data(PDO $pdo, ?int $churchId, int $months): array
                 (SELECT GROUP_CONCAT(a.admin_name ORDER BY a.admin_name SEPARATOR ', ') FROM admin a WHERE a.church_id = c.church_info_id AND a.admin_role = 'church_admin') AS admin_name,
                 (SELECT COUNT(*) FROM user u WHERE u.church_id = c.church_info_id) AS members,
                 (SELECT COUNT(*) FROM user u WHERE u.church_id = c.church_info_id AND u.created_at >= $start) AS new_members,
-                (SELECT COALESCE(SUM(amount), 0) FROM donations d WHERE d.church_id = c.church_info_id AND d.status = 'approved' AND d.created_at >= $start)
-              + (SELECT COALESCE(SUM(amount), 0) FROM weekly_collections w WHERE w.church_id = c.church_info_id AND w.week_date >= $start) AS giving,
+                (SELECT COALESCE(SUM(amount), 0) FROM financial_records d WHERE d.record_type = 'donation' AND d.church_id = c.church_info_id AND d.status = 'approved' AND d.created_at >= $start)
+              + (SELECT COALESCE(SUM(amount), 0) FROM financial_records w WHERE w.record_type = 'collection' AND w.church_id = c.church_info_id AND w.week_date >= $start) AS giving,
                 (SELECT COUNT(*) FROM sacrament_applications s WHERE s.church_id = c.church_info_id AND s.status <> 'draft' AND COALESCE(s.submitted_at, s.created_at) >= $start) AS sacraments,
                 (SELECT COUNT(*) FROM pastoral_requests p WHERE p.church_id = c.church_info_id AND p.status <> 'draft' AND COALESCE(p.submitted_at, p.created_at) >= $start) AS pastoral,
                 (SELECT COALESCE(SUM(r.people), 0) FROM event_registrations r JOIN events e ON e.event_id = r.event_id WHERE e.church_id = c.church_info_id AND r.created_at >= $start) AS attendees
@@ -475,6 +484,236 @@ function an_render(array $d, string $base = '../'): void
         </section>
     </div>
 
+    <?php an_churches_table($d); ?>
+
+    <script>
+    (function () {
+        // One tooltip per column chart: shows the month and exact value on hover or keyboard focus.
+        document.querySelectorAll('.an-chart').forEach(function (fig) {
+            var tip = fig.querySelector('.an-tip');
+            fig.querySelectorAll('.an-col').forEach(function (g) {
+                function show() {
+                    var fb = fig.getBoundingClientRect();
+                    var r = (g.querySelector('path') || g.querySelector('.an-hit')).getBoundingClientRect();
+                    tip.textContent = g.dataset.tip;
+                    tip.hidden = false;
+                    var left = r.left - fb.left + r.width / 2 - tip.offsetWidth / 2;
+                    tip.style.left = Math.max(0, Math.min(left, fig.clientWidth - tip.offsetWidth)) + 'px';
+                    tip.style.top = Math.max(0, r.top - fb.top - tip.offsetHeight - 8) + 'px';
+                }
+                ['mouseenter', 'focus'].forEach(function (t) { g.addEventListener(t, show); });
+                ['mouseleave', 'blur'].forEach(function (t) { g.addEventListener(t, function () { tip.hidden = true; }); });
+            });
+        });
+
+    })();
+    </script>
+    <?php
+}
+
+/**
+ * Tiny trend line for a KPI tile (decorative: the exact figures are in the charts below). $pts: monthly points.
+ * Only the last 12 months are drawn so the line stays readable in a small tile.
+ */
+function an_spark(array $pts): string
+{
+    $vals = array_slice(array_map(fn($p) => (float)$p['value'], $pts), -12);
+    $n = count($vals);
+    if ($n < 2 || max($vals) <= 0) return '<span class="anx-spark is-flat" aria-hidden="true"></span>';
+    $W = 120; $H = 34; $max = max($vals);
+    $xy = [];
+    foreach ($vals as $i => $v) $xy[] = [round($i / ($n - 1) * $W, 1), round($H - 3 - ($v / $max) * ($H - 8), 1)];
+    $line = implode(' ', array_map(fn($p) => $p[0] . ',' . $p[1], $xy));
+    $area = 'M0,' . $H . ' L' . implode(' L', array_map(fn($p) => $p[0] . ',' . $p[1], $xy)) . ' L' . $W . ',' . $H . ' Z';
+    [$lx, $ly] = end($xy);
+    return '<svg class="anx-spark" viewBox="0 0 ' . $W . ' ' . $H . '" preserveAspectRatio="none" aria-hidden="true">'
+         . '<path class="anx-spark-area" d="' . $area . '"/><polyline points="' . $line . '"/>'
+         . '<circle cx="' . $lx . '" cy="' . $ly . '" r="2.6"/></svg>';
+}
+
+/**
+ * Church Admin dashboard version of the analytics: one strip of six KPI tiles with trend lines, then the charts split
+ * into three tabs (Giving, People, Ministries) so only one area shows at a time. Without scripts, and when printing,
+ * every tab shows. $base is the path back to the site root.
+ */
+function an_render_tabs(array $d, string $base = '../'): void
+{
+    $months = $d['months'];
+    $m = $d['members'];
+    $giving = (float)($d['donations']['cur'] ?? 0) + (float)($d['collections']['cur'] ?? 0);
+    $givingPrev = (float)($d['donations']['prev'] ?? 0) + (float)($d['collections']['prev'] ?? 0);
+    $givingMonthly = array_map(fn($a, $b) => ['value' => (float)$a['value'] + (float)$b['value']] + $a, $d['donations_monthly'], $d['collections_monthly']);
+    $cat = $d['catechesis'];
+    $tiles = [
+        ['users', number_format((float)($m['total'] ?? 0)), 'Parishioners', number_format((float)($m['cur'] ?? 0)) . ' new', an_delta((float)($m['cur'] ?? 0), (float)($m['prev'] ?? 0), $months), $d['members_monthly'], 'people'],
+        ['bank', an_rm($giving), 'Total giving', 'Donations + collections', an_delta($giving, $givingPrev, $months), $givingMonthly, 'giving'],
+        ['droplet', number_format((float)($d['sacraments']['cur'] ?? 0)), 'Sacrament applications', '', an_delta((float)($d['sacraments']['cur'] ?? 0), (float)($d['sacraments']['prev'] ?? 0), $months), $d['sacraments_monthly'], 'ministries'],
+        ['hand', number_format((float)($d['pastoral']['cur'] ?? 0)), 'Pastoral care requests', '', an_delta((float)($d['pastoral']['cur'] ?? 0), (float)($d['pastoral']['prev'] ?? 0), $months), $d['pastoral_monthly'], 'ministries'],
+        ['calendar', number_format((float)($d['events']['cur'] ?? 0)), 'Event sign-ups', $d['events_upcoming'] . ' upcoming or repeating', an_delta((float)($d['events']['cur'] ?? 0), (float)($d['events']['prev'] ?? 0), $months), $d['events_monthly'], 'ministries'],
+        ['cap', number_format((float)($cat['active'] ?? 0)), 'Catechesis students', $d['attendance_rate'] === null ? 'No attendance marked yet' : $d['attendance_rate'] . '% attendance', '', [], 'ministries'],
+    ];
+    ?>
+    <div class="anx-kpis">
+        <?php foreach ($tiles as [$icon, $value, $label, $sub, $delta, $series, $tab]): ?>
+            <a class="anx-kpi" href="#anx-<?= $tab ?>" data-goto="<?= $tab ?>">
+                <span class="anx-kpi-top"><span class="anx-kpi-ico"><?= dash_icon($icon, 17) ?></span><span class="anx-kpi-label"><?= e($label) ?></span></span>
+                <b class="anx-kpi-num"><?= e($value) ?></b>
+                <span class="anx-kpi-foot">
+                    <span><?php if ($sub !== ''): ?><small class="anx-kpi-sub"><?= e($sub) ?></small><?php endif; ?><?= $delta ?></span>
+                    <?= $series ? an_spark($series) : '' ?>
+                </span>
+            </a>
+        <?php endforeach; ?>
+    </div>
+
+    <div class="anx-tabs no-print" role="tablist" aria-label="Analytics">
+        <button type="button" role="tab" id="anx-t-giving" aria-controls="anx-giving" data-tab="giving"><?= dash_icon('bank', 15) ?> Giving</button>
+        <button type="button" role="tab" id="anx-t-people" aria-controls="anx-people" data-tab="people"><?= dash_icon('users', 15) ?> People</button>
+        <button type="button" role="tab" id="anx-t-ministries" aria-controls="anx-ministries" data-tab="ministries"><?= dash_icon('droplet', 15) ?> Ministries</button>
+    </div>
+
+    <div class="anx-panel" id="anx-giving" role="tabpanel" aria-labelledby="anx-t-giving">
+        <h3 class="anx-print-title">Giving</h3>
+        <div class="an-grid">
+            <section class="panel">
+                <div class="panel-head">
+                    <h2>Online donations <span class="panel-sub">approved, per month</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>donation-manage.php">Manage &rarr;</a></div>
+                </div>
+                <?php an_columns($d['donations_monthly'], true, 'Approved online donations'); ?>
+                <p class="an-foot"><?= rm((float)($d['donations']['cur'] ?? 0)) ?> from <?= (int)($d['donations']['donors'] ?? 0) ?> donor<?= (int)($d['donations']['donors'] ?? 0) === 1 ? '' : 's' ?> in this period.</p>
+            </section>
+            <section class="panel">
+                <div class="panel-head">
+                    <h2>Weekly collections <span class="panel-sub">per month</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>collection-manage.php">Manage &rarr;</a></div>
+                </div>
+                <?php an_columns($d['collections_monthly'], true, 'Weekly collections'); ?>
+                <p class="an-foot"><?= rm((float)($d['collections']['cur'] ?? 0)) ?> collected in this period.</p>
+            </section>
+            <section class="panel an-wide">
+                <div class="panel-head"><h2>Donations by purpose <span class="panel-sub">approved</span></h2></div>
+                <?php an_bars($d['donation_purposes'], true, 'No approved donations in this period.'); ?>
+                <?php an_stack($d['donation_status'], 'Donations received, by status'); ?>
+            </section>
+        </div>
+    </div>
+
+    <div class="anx-panel" id="anx-people" role="tabpanel" aria-labelledby="anx-t-people">
+        <h3 class="anx-print-title">People</h3>
+        <div class="an-grid">
+            <section class="panel">
+                <div class="panel-head"><h2>New parishioners <span class="panel-sub">per month</span></h2></div>
+                <?php an_columns($d['members_monthly'], false, 'New parishioners'); ?>
+            </section>
+            <section class="panel">
+                <div class="panel-head"><h2>Parishioners by age <span class="panel-sub">all registered</span></h2></div>
+                <?php an_bars($d['ages'], false, 'No parishioners have registered yet.'); ?>
+                <p class="an-foot"><?= number_format((float)($m['verified'] ?? 0)) ?> of <?= number_format((float)($m['total'] ?? 0)) ?> accounts have a verified email address.</p>
+            </section>
+            <section class="panel an-wide">
+                <div class="panel-head"><h2>Most popular events <span class="panel-sub">people registered</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>events.php?view=manage">Events &rarr;</a></div>
+                </div>
+                <?php an_bars($d['top_events'], false, 'Nobody registered for an event in this period.'); ?>
+            </section>
+        </div>
+    </div>
+
+    <div class="anx-panel" id="anx-ministries" role="tabpanel" aria-labelledby="anx-t-ministries">
+        <h3 class="anx-print-title">Ministries</h3>
+        <div class="an-grid">
+            <section class="panel">
+                <div class="panel-head">
+                    <h2>Sacrament applications <span class="panel-sub">by sacrament</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>sacrament-review.php">Review &rarr;</a></div>
+                </div>
+                <?php an_bars($d['sacrament_types'], false, 'No applications in this period.'); ?>
+                <?php an_stack($d['sacrament_status'], 'Applications, by status'); ?>
+            </section>
+            <section class="panel">
+                <div class="panel-head">
+                    <h2>Pastoral care requests <span class="panel-sub">by service</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>pastoral-manage.php">Review &rarr;</a></div>
+                </div>
+                <?php an_bars($d['pastoral_services'], false, 'No requests in this period.'); ?>
+                <?php an_stack($d['pastoral_status'], 'Requests, by status'); ?>
+            </section>
+            <section class="panel an-wide">
+                <div class="panel-head">
+                    <h2>Catechesis programmes <span class="panel-sub">active students</span></h2>
+                    <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>catechesis-manage.php">Manage &rarr;</a></div>
+                </div>
+                <?php an_bars($d['programs'], false, 'No catechesis programmes yet.'); ?>
+            </section>
+        </div>
+    </div>
+
+    <script>
+    (function () {
+        // Tabs: one area at a time; the choice is remembered for this browser tab.
+        var tabs = document.querySelectorAll('.anx-tabs [role="tab"]');
+        function pick(name, focus) {
+            tabs.forEach(function (t) {
+                var on = t.dataset.tab === name;
+                t.setAttribute('aria-selected', on ? 'true' : 'false');
+                t.tabIndex = on ? 0 : -1;
+                document.getElementById('anx-' + t.dataset.tab).hidden = !on;
+                if (on && focus) t.focus();
+            });
+            try { sessionStorage.setItem('anx-tab', name); } catch (e) {}
+        }
+        tabs.forEach(function (t, i) {
+            t.addEventListener('click', function () { pick(t.dataset.tab); });
+            t.addEventListener('keydown', function (ev) {
+                var k = ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0;
+                if (k) { ev.preventDefault(); pick(tabs[(i + k + tabs.length) % tabs.length].dataset.tab, true); }
+            });
+        });
+        var saved = 'giving';
+        try { saved = sessionStorage.getItem('anx-tab') || 'giving'; } catch (e) {}
+        pick(document.getElementById('anx-' + saved) ? saved : 'giving');
+        // A KPI tile opens its tab and scrolls to it.
+        document.querySelectorAll('.anx-kpi[data-goto]').forEach(function (a) {
+            a.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                pick(a.dataset.goto);
+                document.querySelector('.anx-tabs').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+            });
+        });
+        // Show every tab when printing, then put the choice back.
+        var printing = null;
+        window.addEventListener('beforeprint', function () { printing = document.querySelector('.anx-tabs [aria-selected="true"]'); document.querySelectorAll('.anx-panel').forEach(function (p) { p.hidden = false; }); });
+        window.addEventListener('afterprint', function () { if (printing) pick(printing.dataset.tab); });
+
+        // One tooltip per column chart: shows the month and exact value on hover or keyboard focus.
+        document.querySelectorAll('.an-chart').forEach(function (fig) {
+            var tip = fig.querySelector('.an-tip');
+            fig.querySelectorAll('.an-col').forEach(function (g) {
+                function show() {
+                    var fb = fig.getBoundingClientRect();
+                    var r = (g.querySelector('path') || g.querySelector('.an-hit')).getBoundingClientRect();
+                    tip.textContent = g.dataset.tip;
+                    tip.hidden = false;
+                    var left = r.left - fb.left + r.width / 2 - tip.offsetWidth / 2;
+                    tip.style.left = Math.max(0, Math.min(left, fig.clientWidth - tip.offsetWidth)) + 'px';
+                    tip.style.top = Math.max(0, r.top - fb.top - tip.offsetHeight - 8) + 'px';
+                }
+                ['mouseenter', 'focus'].forEach(function (t) { g.addEventListener(t, show); });
+                ['mouseleave', 'blur'].forEach(function (t) { g.addEventListener(t, function () { tip.hidden = true; }); });
+            });
+        });
+    })();
+    </script>
+    <?php
+}
+
+/** The Super Admin's table of every church for the period (search and sort), from an_data($pdo, null, ...). */
+function an_churches_table(array $d): void
+{
+    if (empty($d['churches'])) return;
+    $months = $d['months'];
+    ?>
     <?php if ($d['churches']): ?>
         <section class="panel" id="churches">
             <div class="panel-head">
@@ -514,27 +753,8 @@ function an_render(array $d, string $base = '../'): void
             </div>
         </section>
     <?php endif; ?>
-
     <script>
     (function () {
-        // One tooltip per column chart: shows the month and exact value on hover or keyboard focus.
-        document.querySelectorAll('.an-chart').forEach(function (fig) {
-            var tip = fig.querySelector('.an-tip');
-            fig.querySelectorAll('.an-col').forEach(function (g) {
-                function show() {
-                    var fb = fig.getBoundingClientRect();
-                    var r = (g.querySelector('path') || g.querySelector('.an-hit')).getBoundingClientRect();
-                    tip.textContent = g.dataset.tip;
-                    tip.hidden = false;
-                    var left = r.left - fb.left + r.width / 2 - tip.offsetWidth / 2;
-                    tip.style.left = Math.max(0, Math.min(left, fig.clientWidth - tip.offsetWidth)) + 'px';
-                    tip.style.top = Math.max(0, r.top - fb.top - tip.offsetHeight - 8) + 'px';
-                }
-                ['mouseenter', 'focus'].forEach(function (t) { g.addEventListener(t, show); });
-                ['mouseleave', 'blur'].forEach(function (t) { g.addEventListener(t, function () { tip.hidden = true; }); });
-            });
-        });
-
         var table = document.getElementById('an-church-table');
         if (!table) return;
         document.getElementById('an-church-filter').addEventListener('input', function () {

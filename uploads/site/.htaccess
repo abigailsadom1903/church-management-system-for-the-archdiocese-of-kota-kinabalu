@@ -2,3 +2,8 @@
 <FilesMatch "\.(php|phtml|phar|php[0-9])$">
     Require all denied
 </FilesMatch>
+
+# Site settings (About Us text, Home page figures) are read by PHP only.
+<Files "site-data.json">
+    Require all denied
+</Files>

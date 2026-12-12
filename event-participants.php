@@ -5,6 +5,7 @@ require __DIR__ . '/includes/church_helpers.php';
 require __DIR__ . '/includes/event_helpers.php';
 require __DIR__ . '/includes/report_tools.php';
 require_once __DIR__ . '/includes/mailer.php';
+require __DIR__ . '/includes/event_access.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -17,16 +18,18 @@ if (empty($_SESSION['csrf'])) {
 }
 
 $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
-$stmt = $pdo->prepare('SELECT e.*, c.church_name, c.church_email FROM events e JOIN church_info c ON c.church_info_id = e.church_id WHERE e.event_id = ?');
-$stmt->execute([$id]);
-$ev = $stmt->fetch();
+$ev = ev_find($pdo, $id);
 
-// Super Admin: any church. Church Admin: only their own church's events.
-if (!$ev || !can_manage_church($pdo, (int)$ev['church_id'])) {
+// Who may open this page: the event's parish admins (Super Admin: any church; Church Admin: own church only)
+// and this event's organizers. Organizers may only view and check people in; everything else is admin-only.
+$acc = $ev ? ev_access($pdo, $ev) : null;
+if (!$ev || !ev_can($acc, 'participants.view')) {
     header('Location: events.php');
     exit;
 }
-$backUrl = 'events.php?church=' . (int)$ev['church_id'] . '&view=manage';
+$isAdmin = ev_can($acc, 'participants.edit');
+$canCheck = ev_can($acc, 'checkin');
+$backUrl = $isAdmin ? 'events.php?church=' . (int)$ev['church_id'] . '&view=manage' : 'index.php#uo-managed';
 $flash = $_SESSION['event_flash'] ?? null;
 unset($_SESSION['event_flash']);
 $error = '';
@@ -73,7 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // The camera scanner on this page: check in one pass by its code (answered as JSON, the page stays open).
         header('Content-Type: application/json');
         if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) { echo json_encode(['ok' => false, 'msg' => 'Your session expired. Please reload the page.']); exit; }
-        ev_reg_ensure($pdo);
+        if (!$canCheck) { echo json_encode(['ok' => false, 'msg' => 'You can no longer check people in for this event.']); exit; }
         // The QR holds the check-in address (whatever site address it was made on) or just the code typed by hand.
         $raw = strtoupper(trim((string)($_POST['code'] ?? '')));
         $code = preg_match('/CODE=([A-Z0-9]{12})/', $raw, $m) ? $m[1] : preg_replace('/[\s-]/', '', $raw);
@@ -97,9 +100,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
         $error = 'Your session expired. Please try again.';
+    } elseif (($action === 'checkin' || $action === 'uncheck') && !$canCheck) {
+        $error = 'You do not have permission to check people in for this event.';
+    } elseif (in_array($action, ['remove', 'add', 'update', 'email'], true) && !$isAdmin) {
+        // Organizers: the server refuses these even when the form is made by hand.
+        $error = 'Only the parish office can change registrations or email participants.';
     } elseif ($action === 'checkin' || $action === 'uncheck') {
         // Check in (or undo) one registration of THIS event from its row.
-        ev_reg_ensure($pdo);
         $rid = (int)($_POST['rid'] ?? 0);
         $pdo->prepare($action === 'checkin'
             ? 'UPDATE event_registrations SET checked_in_at = NOW() WHERE registration_id = ? AND event_id = ? AND checked_in_at IS NULL'
@@ -180,7 +187,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-ev_reg_ensure($pdo);
 $stmt = $pdo->prepare('SELECT * FROM event_registrations WHERE event_id = ? ORDER BY created_at, registration_id');
 $stmt->execute([$id]);
 $people = $stmt->fetchAll();
@@ -210,7 +216,7 @@ $mailForm = $mailForm ?? ['subject' => $mailDefault['subject'], 'message' => str
 $left = $ev['capacity'] !== null ? max(0, (int)$ev['capacity'] - $participants) : null;
 
 // ---- Generate Report: everyone registered for this event, as a CSV ----
-if (($_GET['export'] ?? '') === 'csv') {
+if (($_GET['export'] ?? '') === 'csv' && $isAdmin) {
     send_report('registrants-' . $ev['title'],
         ['Event', 'Date', 'Church', 'Name', 'Email', 'Phone', 'People', 'Registered'],
         array_map(fn($p) => [$ev['title'], $date, $ev['church_name'], $p['name'], $p['email'], $p['phone'], $p['people'], date('Y-m-d H:i', strtotime($p['created_at']))], $people));
@@ -221,33 +227,53 @@ $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
 <main class="rg-page">
-    <header class="rg-head">
-        <h1>Registrants - <?= e($ev['title']) ?></h1>
-        <p class="rg-back"><a href="<?= e($backUrl) ?>"><?= ev_icon('left', 14) ?> Back to events</a> <a href="event.php?id=<?= $id ?>">View event page</a></p>
+    <?php back_button($backUrl, $isAdmin ? 'Back to events' : 'My managed events'); ?>
+    <header class="rg-head rgx-head">
+        <div class="ev-badge lg rgx-date" aria-label="<?= e(date('j F Y', strtotime($date))) ?>"><span><?= e(strtoupper(date('M', strtotime($date)))) ?></span><b><?= (int)date('j', strtotime($date)) ?></b><small><?= e(date('D', strtotime($date))) ?></small></div>
+        <div class="rgx-title">
+            <span class="rgx-kicker">Registrants</span>
+            <h1><?= e($ev['title']) ?></h1>
+            <p class="rgx-facts">
+                <span><?= ev_icon('clock', 14) ?> <?= e(event_time_text($ev)) ?></span>
+                <?php if ($ev['location']): ?><span><?= ev_icon('pin', 14) ?> <?= e($ev['location']) ?></span><?php endif; ?>
+                <span><?= ev_icon('church', 14) ?> <?= e($ev['church_name']) ?></span>
+                <?= countdown_badge($ev, $date) ?>
+            </p>
+        </div>
+        <nav class="rgx-links no-print" aria-label="Event links">
+            <a href="event.php?id=<?= $id ?>"><?= ev_icon('calendar', 14) ?> Event page</a>
+            <a href="event-chat.php?id=<?= $id ?>"><?= ev_icon('mail', 14) ?> Community chat</a>
+            <?php if (ev_can($acc, 'organizers.manage')): ?><a href="event-organizers.php?id=<?= $id ?>"><?= ev_icon('user', 14) ?> Organizers</a><?php endif; ?>
+        </nav>
     </header>
+    <?php if (!$isAdmin): ?>
+        <div class="org-note" role="note"><?= ev_icon('user', 15) ?> <span>You are an <b>organizer</b> of this event: you can see who is coming and check people in. Changes to registrations go through the parish office.</span></div>
+    <?php endif; ?>
 
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
     <?php if ($error): ?><div class="alert info-alert" role="alert"><?= e($error) ?></div><?php endif; ?>
     <?php print_heading('Registrants: ' . $ev['title'], $ev['church_name'], ['Registrants' => (string)count($people), 'Participants' => (string)$participants]); ?>
 
-    <section class="rg-summary">
-        <p class="rg-facts">
-            <span><?= ev_icon('calendar', 15) ?> <?= e(date('D, M j, Y', strtotime($date))) ?></span>
-            <span><?= ev_icon('clock', 15) ?> <?= e(event_time_text($ev)) ?></span>
-            <?php if ($ev['location']): ?><span><?= ev_icon('pin', 15) ?> <?= e($ev['location']) ?></span><?php endif; ?>
-            <?= countdown_badge($ev, $date) ?>
-        </p>
-        <div class="rg-stats">
-            <div><b><?= count($people) ?></b><span>Registrants</span></div>
-            <div><b><?= $participants ?></b><span>Participants</span></div>
-            <div><b><?= $withEmail ?></b><span>With Email</span></div>
-            <div><b><?= $arrived ?></b><span>Checked in</span></div>
-            <?php if ($ev['capacity'] !== null): ?><div><b><?= $left ?></b><span>Places left</span></div><?php endif; ?>
+    <?php $arrivedPct = $participants ? min(100, round($arrived / $participants * 100)) : 0; $regsIn = count(array_filter($people, fn($p) => $p['checked_in_at'])); ?>
+    <section class="rgx-summary" aria-label="Attendance">
+        <div class="rgx-attend">
+            <div class="rgx-attend-top">
+                <small>Arrived</small>
+                <b><span id="rgx-arrived"><?= $arrived ?></span> <i>of <?= $participants ?> <?= $participants === 1 ? 'person' : 'people' ?></i></b>
+                <em><?= $arrivedPct ?>%</em>
+            </div>
+            <i class="rgx-bar" aria-hidden="true"><i style="width: <?= $arrivedPct ?>%"></i></i>
+            <span class="rgx-attend-sub"><?= $regsIn ?> of <?= count($people) ?> <?= count($people) === 1 ? 'registration' : 'registrations' ?> checked in</span>
         </div>
+        <div class="rgx-stat"><small>Registrants</small><b><?= count($people) ?></b><span>sign-ups</span></div>
+        <div class="rgx-stat"><small>People coming</small><b><?= $participants ?><?= $ev['capacity'] !== null ? '<i> / ' . (int)$ev['capacity'] . '</i>' : '' ?></b>
+            <span><?= $ev['capacity'] !== null ? ($left ? $left . ' ' . ($left === 1 ? 'place' : 'places') . ' left' : 'Full') : 'No limit' ?></span></div>
+        <div class="rgx-stat"><small>With email</small><b><?= $withEmail ?></b><span>can be emailed</span></div>
     </section>
 
     <div class="rg-toolbar">
-        <?php if ($people): ?><button type="button" class="btn-scan" id="scan-open" aria-controls="scan-dialog"><?= ev_icon('scan', 16) ?> Scan passes</button><?php endif; ?>
+        <?php if ($people && $canCheck): ?><button type="button" class="btn-scan" id="scan-open" aria-controls="scan-dialog"><?= ev_icon('scan', 16) ?> Scan passes</button><?php endif; ?>
+        <?php if ($isAdmin): ?>
         <button type="button" class="btn-add" id="add-toggle" aria-expanded="<?= $addErrors ? 'true' : 'false' ?>" aria-controls="add-panel"><?= ev_icon('plus', 16) ?> Add Registrant</button>
         <?php if ($allEmails): ?>
             <button type="button" class="btn-email-all" id="mail-toggle" aria-expanded="<?= $mailError ? 'true' : 'false' ?>" aria-controls="mail-panel"><?= ev_icon('mail', 16) ?> Email All Participants</button>
@@ -257,8 +283,10 @@ include __DIR__ . '/includes/header.php';
         <?php endif; ?>
         <span class="sr-spacer"></span>
         <?php report_tools('event-participants.php?id=' . $id . '&export=csv', 'Print the registrant list'); ?>
+        <?php endif; ?>
     </div>
 
+    <?php if ($isAdmin): ?>
     <form method="post" action="event-participants.php?id=<?= $id ?>" class="rg-add" id="add-panel" <?= $addErrors ? '' : 'hidden' ?> novalidate>
         <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
         <input type="hidden" name="action" value="add">
@@ -271,8 +299,9 @@ include __DIR__ . '/includes/header.php';
         </div>
         <div class="rg-add-actions"><button type="button" class="btn-cancel" id="add-cancel">Cancel</button><button type="submit" class="btn-save">Add</button></div>
     </form>
+    <?php endif; ?>
 
-    <?php if ($allEmails): ?>
+    <?php if ($allEmails && $isAdmin): ?>
     <form method="post" action="event-participants.php?id=<?= $id ?>#mail-panel" class="rg-add rg-mail" id="mail-panel" <?= $mailError ? '' : 'hidden' ?>>
         <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
         <input type="hidden" name="action" value="email">
@@ -287,15 +316,27 @@ include __DIR__ . '/includes/header.php';
     </form>
     <?php endif; ?>
 
+    <?php if ($people): ?>
+    <!-- At the door: show everyone / still to arrive / arrived, and find a name as you type -->
+    <div class="rgx-filter no-print">
+        <div class="rgx-seg" role="group" aria-label="Show">
+            <button type="button" class="is-on" data-show="all">All <span><?= count($people) ?></span></button>
+            <button type="button" data-show="out">Not arrived <span id="rgx-n-out"><?= count($people) - $regsIn ?></span></button>
+            <button type="button" data-show="in">Checked in <span id="rgx-n-in"><?= $regsIn ?></span></button>
+        </div>
+        <label class="rgx-find"><?= ev_icon('search', 15) ?><input type="search" id="rgx-find" placeholder="Find a name, email or phone&hellip;" aria-label="Find a registrant" autocomplete="off"></label>
+    </div>
+    <p class="rgx-none" id="rgx-none" hidden>Nobody matches.</p>
+    <?php endif; ?>
+
     <div class="rg-list">
         <?php foreach ($people as $p): $rid = (int)$p['registration_id'];
             $open = $editing === $rid; $u = $updErrors[$rid] ?? null; $val = $u['values'] ?? $p; $er = $u['errors'] ?? []; ?>
-            <article class="rg-row" id="r<?= $rid ?>">
+            <article class="rg-row rgx-row<?= $p['checked_in_at'] ? ' is-in' : '' ?>" id="r<?= $rid ?>" data-in="<?= $p['checked_in_at'] ? 1 : 0 ?>" data-find="<?= e(mb_strtolower($p['name'] . ' ' . $p['email'] . ' ' . preg_replace('/\D/', '', (string)$p['phone']) . ' ' . implode(' ', ev_reg_details($p['details'] ?? null)['participants']))) ?>">
                 <span class="rg-avatar <?= avatar_class($p['name']) ?>" aria-hidden="true"><?= e(person_initials($p['name'])) ?></span>
                 <div class="rg-info">
-                    <h3><?= e($p['name']) ?> <span class="people-badge pb-<?= min(3, max(1, (int)$p['people'])) ?>"><?= e(people_label((int)$p['people'])) ?></span>
-                        <?php if ($p['checked_in_at']): ?><span class="rg-in" title="Checked in <?= e(date('j M, g:i A', strtotime($p['checked_in_at']))) ?>"><?= ev_icon('check', 11) ?> Checked in <?= e(date('g:i A', strtotime($p['checked_in_at']))) ?></span><?php endif; ?></h3>
-                    <p><?= $p['email'] ? e($p['email']) : '<span class="muted">No email</span>' ?><?= $p['phone'] ? ' &middot; ' . e($p['phone']) : '' ?></p>
+                    <h3><?= e($p['name']) ?> <span class="people-badge pb-<?= min(3, max(1, (int)$p['people'])) ?>"><?= e(people_label((int)$p['people'])) ?></span></h3>
+                    <p><?= $p['email'] ? e($p['email']) : '<span class="muted">No email</span>' ?><?= $p['phone'] ? ' &middot; ' . e($p['phone']) : '' ?><span class="rgx-when"> &middot; Registered <?= e(date('j M', strtotime($p['created_at']))) ?></span></p>
                     <?php $pd = ev_reg_details($p['details'] ?? null); $bits = [];
                         if ($pd['participants']) $bits[] = '<b>With</b> ' . e(implode(', ', $pd['participants']));
                         if ($pd['parish_id'] && isset($parishNames[$pd['parish_id']])) $bits[] = '<b>Parish</b> ' . e($parishNames[$pd['parish_id']]);
@@ -305,15 +346,18 @@ include __DIR__ . '/includes/header.php';
                         if ($bits): ?><ul class="rg-more"><?php foreach ($bits as $b): ?><li><?= $b ?></li><?php endforeach; ?></ul><?php endif; ?>
                 </div>
                 <div class="rg-actions">
+                    <?php if ($canCheck): ?>
                     <form method="post" action="event-participants.php?id=<?= $id ?>" class="rg-check">
                         <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
                         <input type="hidden" name="rid" value="<?= $rid ?>">
                         <?php if ($p['checked_in_at']): ?>
-                            <button type="submit" name="action" value="uncheck" class="btn-checkin is-in" data-confirm="Undo the check-in of <?= e($p['name']) ?>?" title="Checked in at <?= e(date('g:i A', strtotime($p['checked_in_at']))) ?> &middot; click to undo"><?= ev_icon('check', 14) ?> Checked in</button>
+                            <button type="submit" name="action" value="uncheck" class="btn-checkin is-in" data-confirm="Undo the check-in of <?= e($p['name']) ?>?" title="Checked in at <?= e(date('j M, g:i A', strtotime($p['checked_in_at']))) ?> &middot; click to undo"><?= ev_icon('check', 14) ?> Checked in <small>&middot; <?= e(date('g:i A', strtotime($p['checked_in_at']))) ?></small></button>
                         <?php else: ?>
                             <button type="submit" name="action" value="checkin" class="btn-checkin" title="Mark <?= e($p['name']) ?> as arrived"><?= ev_icon('scan', 14) ?> Check in</button>
                         <?php endif; ?>
                     </form>
+                    <?php endif; ?>
+                    <?php if ($isAdmin): ?>
                     <?php if ($p['email']): ?><button type="button" class="btn-mail" data-rid="<?= $rid ?>" data-name="<?= e($p['name']) ?>" data-email="<?= e($p['email']) ?>" aria-controls="mail-panel" title="Email <?= e($p['name']) ?> only"><?= ev_icon('mail', 14) ?> Email</button>
                     <?php else: ?><span class="btn-mail is-off"><?= ev_icon('mail', 14) ?> Email</span><?php endif; ?>
                     <button type="button" class="ico-btn sm rg-toggle" aria-expanded="<?= $open ? 'true' : 'false' ?>" aria-controls="e<?= $rid ?>" title="Edit details" aria-label="Edit <?= e($p['name']) ?>"><?= ev_icon('down', 15) ?></button>
@@ -323,7 +367,9 @@ include __DIR__ . '/includes/header.php';
                         <input type="hidden" name="rid" value="<?= $rid ?>">
                         <button type="submit" class="ico-btn sm danger" data-confirm="Remove <?= e($p['name']) ?> from this event? This cannot be undone." title="Remove" aria-label="Remove <?= e($p['name']) ?>"><?= ev_icon('trash', 14) ?></button>
                     </form>
+                    <?php endif; ?>
                 </div>
+                <?php if ($isAdmin): ?>
                 <form method="post" action="event-participants.php?id=<?= $id ?>#r<?= $rid ?>" class="rg-edit" id="e<?= $rid ?>" <?= $open ? '' : 'hidden' ?> novalidate>
                     <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
                     <input type="hidden" name="action" value="update">
@@ -337,17 +383,21 @@ include __DIR__ . '/includes/header.php';
                     <p class="rg-meta">Registered <?= e(date('j M Y, g:i A', strtotime($p['created_at']))) ?><?= $p['user_id'] ? ' &middot; has an account' : '' ?></p>
                     <div class="rg-add-actions"><button type="submit" class="btn-save">Save changes</button></div>
                 </form>
+                <?php endif; ?>
             </article>
         <?php endforeach; ?>
-        <?php if (!$people): ?><p class="ann-empty">Nobody has registered yet. Use &ldquo;Add Registrant&rdquo; to add someone who signed up by phone or in person.</p><?php endif; ?>
+        <?php if (!$people): ?><p class="ann-empty">Nobody has registered yet.<?= $isAdmin ? ' Use &ldquo;Add Registrant&rdquo; to add someone who signed up by phone or in person.' : '' ?></p><?php endif; ?>
     </div>
 
-    <?php if ($people): ?>
+    <?php if ($people && $canCheck): ?>
     <!-- Scan passes: the device camera reads admission-pass QR codes and checks people in one after another -->
     <dialog class="scan-dlg" id="scan-dialog" aria-labelledby="scan-title" data-csrf="<?= e($_SESSION['csrf']) ?>" data-url="event-participants.php?id=<?= $id ?>">
         <header class="scan-head">
             <div><h2 id="scan-title"><?= ev_icon('scan', 18) ?> Scan passes</h2><p><?= e($ev['title']) ?></p></div>
-            <button type="button" class="scan-x" id="scan-close" aria-label="Close the scanner">&times;</button>
+            <span class="scan-head-btns">
+                <button type="button" class="scan-x sf-sound" id="scan-sound" aria-label="Sound"><?= ev_icon('bell', 16) ?></button>
+                <button type="button" class="scan-x" id="scan-close" aria-label="Close the scanner">&times;</button>
+            </span>
         </header>
         <div class="scan-cam" id="scan-cam">
             <video id="scan-video" playsinline muted></video>
@@ -355,6 +405,7 @@ include __DIR__ . '/includes/header.php';
             <p class="scan-cam-msg" id="scan-cam-msg">Starting the camera&hellip;</p>
         </div>
         <div class="scan-result" id="scan-result" role="status" aria-live="assertive" hidden></div>
+        <ul class="sf-log" id="scan-log" aria-label="Just scanned" hidden></ul>
         <form class="scan-manual" id="scan-manual" autocomplete="off">
             <label for="scan-code">Or type the pass code</label>
             <div><input type="text" id="scan-code" maxlength="20" placeholder="e.g. 5K9B U224 TQQG" autocapitalize="characters" spellcheck="false"><button type="submit" class="btn-checkin">Check in</button></div>
@@ -363,6 +414,7 @@ include __DIR__ . '/includes/header.php';
     </dialog>
     <?php endif; ?>
 </main>
+<script src="assets/js/scan-feedback.js?v=<?= (int)@filemtime(__DIR__ . '/assets/js/scan-feedback.js') ?>"></script>
 <script>
 // Scan passes: camera QR reading (the browser's own BarcodeDetector) + typing the code; each pass is checked in at once.
 (function () {
@@ -372,13 +424,10 @@ include __DIR__ . '/includes/header.php';
     var out = document.getElementById('scan-result'), countEl = document.getElementById('scan-count'), manual = document.getElementById('scan-manual'), codeIn = document.getElementById('scan-code');
     var stream = null, detector = null, timer = null, busy = false, last = '', lastAt = 0, count = 0, changed = false;
 
-    function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-    function show(cls, html) { out.className = 'scan-result ' + cls; out.innerHTML = html; out.hidden = false; }
-    function beep(ok) {   // short sound so the person at the door knows without looking
-        try { var a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain();
-            o.frequency.value = ok ? 880 : 220; g.gain.value = .08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + (ok ? .12 : .3)); } catch (e) {}
-        if (navigator.vibrate) navigator.vibrate(ok ? 60 : [80, 60, 80]);
-    }
+    // Tick, chime and flash (assets/js/scan-feedback.js); everything from the server goes in as plain text.
+    var logEl = document.getElementById('scan-log');
+    ScanFeedback.soundToggle(document.getElementById('scan-sound'));
+    function show(kind, title, sub) { ScanFeedback.show(out, kind, title, sub, cam); }
 
     function send(text) {
         if (busy) return;
@@ -388,16 +437,18 @@ include __DIR__ . '/includes/header.php';
         fetch(dlg.dataset.url, { method: 'POST', body: body, credentials: 'same-origin' })
             .then(function (r) { return r.json(); })
             .then(function (d) {
-                if (!d.ok) { beep(false); show('is-bad', '<b>' + esc(d.msg) + '</b>'); return; }
+                if (!d.ok) { show('bad', 'Not checked in', d.msg); ScanFeedback.log(logEl, 'bad', 'Pass refused'); return; }
                 changed = true;
                 if (!d.already) { count++; countEl.textContent = count; }
-                beep(!d.already);
-                show(d.already ? 'is-again' : 'is-ok',
-                    '<span class="scan-big">' + (d.already ? 'Already checked in' : 'Checked in') + '</span>' +
-                    '<b>' + esc(d.name) + '</b><small>' + esc(d.people) + (d.with ? ' &middot; with ' + esc(d.with) : '') + ' &middot; ' + esc(d.time) + '</small>' +
-                    (d.access ? '<em>Assistance: ' + esc(d.access) + '</em>' : ''));
+                show(d.already ? 'again' : 'ok', d.name, (d.already ? 'Already checked in at ' : 'Checked in · ') + d.people + (d.with ? ' · with ' + d.with : '') + (d.already ? ' (' + d.time + ')' : ''));
+                if (d.access) {   // assistance needed: keep it visible under the result
+                    var em = document.createElement('em'); em.textContent = 'Assistance: ' + d.access; out.querySelector('.sf-txt').append(em);
+                }
+                ScanFeedback.log(logEl, d.already ? 'again' : 'ok', d.name + (d.already ? ' (already)' : ''));
+                var row = document.getElementById('r' + d.rid);
+                if (row) { row.classList.remove('sf-row-hit'); void row.offsetWidth; row.classList.add('sf-row-hit'); }
             })
-            .catch(function () { beep(false); show('is-bad', '<b>Could not reach the server. Please try again.</b>'); })
+            .catch(function () { show('bad', 'No connection', 'Could not reach the server. Please try again.'); })
             .then(function () { busy = false; });
     }
 
@@ -446,7 +497,7 @@ include __DIR__ . '/includes/header.php';
     }
 
     function start() {
-        out.hidden = true; count = 0; countEl.textContent = '0'; changed = false;
+        out.hidden = true; count = 0; countEl.textContent = '0'; changed = false; logEl.textContent = ''; logEl.hidden = true;
         if (!navigator.mediaDevices || !window.isSecureContext) {
             cam.classList.add('is-off');
             camMsg.textContent = 'The camera only works on a secure (https) address. Type the pass code below instead.';
@@ -480,7 +531,8 @@ include __DIR__ . '/includes/header.php';
         if (changed) location.reload();   // show the new check-ins in the list
     }
 
-    openBtn.addEventListener('click', function () { dlg.showModal(); start(); });
+    openBtn.addEventListener('click', function () { ScanFeedback.unlock(); dlg.showModal(); start(); });   // the tap that allows sound on iPad / iPhone
+    if (location.hash === '#scan') { history.replaceState(null, '', location.pathname + location.search); openBtn.click(); }   // "Check-in" link on the event page
     document.getElementById('scan-close').addEventListener('click', close);
     document.getElementById('scan-done').addEventListener('click', close);
     dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
@@ -494,8 +546,10 @@ include __DIR__ . '/includes/header.php';
 (function () {
     var panel = document.getElementById('add-panel'), toggle = document.getElementById('add-toggle');
     function setAdd(open) { panel.hidden = !open; toggle.setAttribute('aria-expanded', open); if (open) panel.querySelector('input[name=name]').focus(); }
-    toggle.addEventListener('click', function () { setAdd(panel.hidden); });
-    document.getElementById('add-cancel').addEventListener('click', function () { setAdd(false); });
+    if (panel && toggle) {   // organizers do not get the Add form
+        toggle.addEventListener('click', function () { setAdd(panel.hidden); });
+        document.getElementById('add-cancel').addEventListener('click', function () { setAdd(false); });
+    }
 
     var mailPanel = document.getElementById('mail-panel'), mailToggle = document.getElementById('mail-toggle');
     if (mailPanel && mailToggle) {
@@ -564,4 +618,34 @@ document.querySelector('.btn-copy-emails')?.addEventListener('click', function (
 });
 </script>
 <?= countdown_script() ?>
+<script>
+// At the door: All / Not arrived / Checked in, and find a registrant by name, email, phone or group member as you type.
+(function () {
+    var rows = Array.prototype.slice.call(document.querySelectorAll('.rgx-row')), find = document.getElementById('rgx-find');
+    var segs = document.querySelectorAll('.rgx-seg [data-show]'), none = document.getElementById('rgx-none');
+    if (!rows.length || !find) return;
+    var show = 'all';
+    function apply() {
+        var q = find.value.trim().toLowerCase(), digits = q.replace(/\D/g, ''), seen = 0;
+        rows.forEach(function (r) {
+            var hay = r.dataset.find, inside = r.dataset.in === '1';
+            var ok = (show === 'all' || (show === 'in') === inside) && (!q || hay.indexOf(q) >= 0 || (digits.length > 2 && hay.indexOf(digits) >= 0));
+            r.hidden = !ok; if (ok) seen++;
+        });
+        none.hidden = seen > 0;
+    }
+    segs.forEach(function (b) {
+        b.addEventListener('click', function () {
+            show = b.dataset.show;
+            segs.forEach(function (x) { x.classList.toggle('is-on', x === b); });
+            apply();
+        });
+    });
+    find.addEventListener('input', apply);
+    // "/" jumps to the find box (handy on a laptop at the door).
+    document.addEventListener('keydown', function (e) {
+        if (e.key === '/' && !/input|textarea|select/i.test(document.activeElement.tagName)) { e.preventDefault(); find.focus(); }
+    });
+})();
+</script>
 <?php include __DIR__ . '/includes/footer.php'; ?>

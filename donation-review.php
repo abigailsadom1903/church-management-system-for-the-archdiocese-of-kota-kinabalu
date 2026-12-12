@@ -16,13 +16,13 @@ if (empty($_SESSION['csrf'])) {
 
 $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $stmt = $pdo->prepare(
-    'SELECT d.*, c.church_name, c.church_location, c.church_email, c.church_contact_details,
+    'SELECT d.*, d.record_id AS donation_id, d.payment_method AS method, c.church_name, c.church_location, c.church_email, c.church_contact_details,
             c.donation_bank_name, c.donation_account_name, c.donation_account_number, c.donation_qr_image,
             a.admin_name AS reviewer
-       FROM donations d
+       FROM financial_records d
        JOIN church_info c ON c.church_info_id = d.church_id
   LEFT JOIN admin a ON a.admin_id = d.reviewed_by
-      WHERE d.donation_id = ?'
+      WHERE d.record_id = ? AND d.record_type = \'donation\''
 );
 $stmt->execute([$id]);
 $d = $stmt->fetch();
@@ -44,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) {
         $errors['form'] = 'Your session expired. Please try again.';
     } elseif ($action === 'delete') {
-        $pdo->prepare('DELETE FROM donations WHERE donation_id = ?')->execute([$id]);
+        $pdo->prepare('DELETE FROM financial_records WHERE record_id = ?')->execute([$id]);
         delete_receipt_file($d['receipt_file']);
         $_SESSION['donation_flash'] = 'Donation deleted.';
         header('Location: ' . $backUrl);
@@ -55,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors['reason'] = 'Please keep the note under 255 characters.';
         } else {
             $changed = $d['status'] !== $new;
-            $pdo->prepare('UPDATE donations SET status = ?, reject_reason = ?, reviewed_by = ?, reviewed_at = NOW() WHERE donation_id = ?')
+            $pdo->prepare('UPDATE financial_records SET status = ?, reject_reason = ?, reviewed_by = ?, reviewed_at = NOW() WHERE record_id = ?')
                 ->execute([$new, $new === 'rejected' ? ($reason ?: null) : null, (int)$_SESSION['user_id'], $id]);
 
             // Tell the donor, but only when the decision actually changed (no duplicate emails).
@@ -64,7 +64,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $d['status'] = $new;
                 $d['reject_reason'] = $new === 'rejected' ? ($reason ?: null) : null;
                 $sent = send_donation_result_email($d, $d);   // $d also carries the church's name, email and phone
-                if ($sent) $pdo->prepare('UPDATE donations SET email_sent_at = NOW() WHERE donation_id = ?')->execute([$id]);
+                if ($sent) $pdo->prepare('UPDATE financial_records SET email_sent_at = NOW() WHERE record_id = ?')->execute([$id]);
             }
             $_SESSION['donation_flash'] = ($new === 'approved' ? 'Donation approved' : 'Donation rejected')
                 . ($changed ? ($sent ? ' and the donor was emailed.' : '. The donor could not be emailed.') : '.');

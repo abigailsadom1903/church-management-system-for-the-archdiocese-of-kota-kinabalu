@@ -22,7 +22,7 @@ $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $existing = null;
 $snap = null;
 if ($id) {
-    $stmt = $pdo->prepare('SELECT * FROM bulletins WHERE bulletin_id = ?');
+    $stmt = $pdo->prepare("SELECT post_id AS bulletin_id, church_id, title, topic, language, publish_date AS bulletin_date, file_name, cover_image, body AS content, created_by, created_at FROM announcement_bulletin WHERE post_id = ? AND post_type = 'bulletin'");
     $stmt->execute([$id]);
     $existing = $stmt->fetch() ?: null;
     $snap = $existing ? bulletin_snapshot_of($existing) : null;
@@ -128,10 +128,10 @@ if (!isset($errors['form']) && in_array($action, ['preview', 'publish'], true)) 
         } else {
             $json = json_encode($snapshot, JSON_UNESCAPED_UNICODE);
             if ($existing) {
-                $pdo->prepare('UPDATE bulletins SET title = ?, topic = ?, language = ?, bulletin_date = ?, content = ? WHERE bulletin_id = ? AND church_id = ?')
+                $pdo->prepare("UPDATE announcement_bulletin SET title = ?, topic = ?, language = ?, publish_date = ?, body = ? WHERE post_id = ? AND church_id = ? AND post_type = 'bulletin'")
                     ->execute([$f['title'], $f['topic'] ?: null, $f['lang'], $f['date'], $json, $id, $churchId]);
             } else {
-                $pdo->prepare('INSERT INTO bulletins (church_id, title, topic, language, bulletin_date, file_name, content, created_by) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)')
+                $pdo->prepare("INSERT INTO announcement_bulletin (post_type, church_id, title, topic, language, publish_date, file_name, body, created_by) VALUES ('bulletin', ?, ?, ?, ?, ?, NULL, ?, ?)")
                     ->execute([$churchId, $f['title'], $f['topic'] ?: null, $f['lang'], $f['date'], $json, (int)$_SESSION['user_id']]);
                 $id = (int)$pdo->lastInsertId();
             }

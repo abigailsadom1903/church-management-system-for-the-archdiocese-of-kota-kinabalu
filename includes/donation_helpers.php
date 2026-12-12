@@ -220,11 +220,11 @@ function send_donation_result_email(array $d, array $church): bool
 function collection_rows(PDO $pdo, int $churchId, int $limit = 12): array
 {
     try {
-        $stmt = $pdo->prepare('SELECT week_date, amount, note FROM weekly_collections WHERE church_id = ? ORDER BY week_date DESC LIMIT ' . max(1, $limit));
+        $stmt = $pdo->prepare("SELECT week_date, amount, note FROM financial_records WHERE record_type = 'collection' AND church_id = ? ORDER BY week_date DESC LIMIT " . max(1, $limit));
         $stmt->execute([$churchId]);
         return array_reverse($stmt->fetchAll());
     } catch (PDOException $ex) {
-        return [];   // table not created yet (database/weekly_collections.sql)
+        return [];
     }
 }
 

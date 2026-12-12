@@ -28,7 +28,6 @@ $chipIcons['bed'] = '<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><pat
 // question asked => [icon, card title, line under it]
 $chipInfo = [
     'Find Mass Times'              => ['calendar', 'Find Mass times', 'Weekend and weekday Masses near you'],
-    'Request a Prayer'             => ['heart', 'Request a prayer', 'Send a prayer intention to your church'],
     'How to register for Baptism?' => ['drop', 'Register for Baptism', 'Steps, documents and dates'],
     'Support for Sick Visit'       => ['bed', 'Arrange a sick visit', 'Ask a priest to visit the sick'],
 ];

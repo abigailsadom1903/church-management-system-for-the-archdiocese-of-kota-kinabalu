@@ -87,7 +87,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $max = (int)($_POST['max'] ?? 0);
         $times = array_values(array_unique(array_filter((array)($_POST['times'] ?? []), fn($t) => is_string($t) && preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t))));
         sort($times);
-        $form = ['location' => $loc, 'max' => $max ?: 1, 'times' => $times];
+        $repeat = in_array((int)($_POST['repeat'] ?? 0), [4, 8, 12], true) ? (int)$_POST['repeat'] : 0;   // also the same weekday for the next N weeks
+        $form = ['location' => $loc, 'max' => $max ?: 1, 'times' => $times, 'repeat' => $repeat];
         if ($date === '' || $date < $today) $error = 'Choose a date that is today or later.';
         elseif ($max < 1 || $max > 50) $error = 'Max bookings per slot must be between 1 and 50.';
         elseif (!$times) $error = 'Add at least one time.';
@@ -102,15 +103,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($times as $t) {
                 if (!$error && ($booked[$t] ?? 0) > $max) $error = sx_time_label($t) . ' already has ' . $booked[$t] . ' bookings, so the maximum cannot be lower.';
             }
+            // Repeating: the same times are added to the same weekday of the next weeks. Those days keep any other
+            // times they already have; a time there may not end up with fewer places than it has bookings.
+            $more = [];
+            for ($k = 1; $k <= $repeat; $k++) $more[] = date('Y-m-d', strtotime($date . ' +' . (7 * $k) . ' days'));
+            if (!$error && $more) {
+                $later = sx_confession_slots($pdo, $churchId, $more[0], end($more));
+                foreach ($more as $d) foreach ($times as $t) {
+                    if (!$error && ($later[$d][$t]['booked'] ?? 0) > $max) $error = date('j M', strtotime($d)) . ' at ' . sx_time_label($t) . ' already has ' . $later[$d][$t]['booked'] . ' bookings, so the maximum cannot be lower.';
+                }
+            }
             if (!$error) {
                 $pdo->beginTransaction();
-                $del = $pdo->prepare('DELETE FROM confession_slots WHERE church_id = ? AND slot_date = ? AND slot_time = ?');
+                $del = $pdo->prepare('DELETE FROM confession_slot WHERE church_id = ? AND slot_date = ? AND slot_time = ?');
                 foreach (array_diff($existing, $times) as $gone) $del->execute([$churchId, $date, $gone . ':00']);
-                $up = $pdo->prepare('INSERT INTO confession_slots (church_id, slot_date, slot_time, location, max_bookings) VALUES (?, ?, ?, ?, ?)
+                $up = $pdo->prepare('INSERT INTO confession_slot (church_id, slot_date, slot_time, location, max_bookings) VALUES (?, ?, ?, ?, ?)
                                      ON DUPLICATE KEY UPDATE location = VALUES(location), max_bookings = VALUES(max_bookings)');
-                foreach ($times as $t) $up->execute([$churchId, $date, $t . ':00', $loc !== '' ? $loc : null, $max]);
+                foreach (array_merge([$date], $more) as $d) foreach ($times as $t) $up->execute([$churchId, $d, $t . ':00', $loc !== '' ? $loc : null, $max]);
                 $pdo->commit();
-                $_SESSION['confession_flash'] = 'Slots saved for ' . date('j F Y', strtotime($date)) . '.';
+                $_SESSION['confession_flash'] = 'Slots saved for ' . date('l j F Y', strtotime($date))
+                    . ($repeat ? ' and the next ' . $repeat . ' ' . date('l', strtotime($date)) . 's' : '') . '.';
                 header('Location: confession-manage.php?' . http_build_query(['church' => $churchId, 'month' => substr($date, 0, 7), 'date' => $date]));
                 exit;
             }
@@ -120,7 +132,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($date === '') $error = 'Choose a day first.';
         elseif ($active) $error = 'This day has bookings. Cancel them before removing its slots.';
         else {
-            $pdo->prepare('DELETE FROM confession_slots WHERE church_id = ? AND slot_date = ?')->execute([$churchId, $date]);
+            $pdo->prepare('DELETE FROM confession_slot WHERE church_id = ? AND slot_date = ?')->execute([$churchId, $date]);
             $_SESSION['confession_flash'] = 'The slots for ' . date('j F Y', strtotime($date)) . ' were removed.';
             header('Location: confession-manage.php?' . http_build_query(['church' => $churchId, 'month' => substr($date, 0, 7)]));
             exit;
@@ -163,24 +175,47 @@ $daySlots = $date ? ($monthSlots[$date] ?? sx_confession_slots($pdo, $churchId, 
 $bookings = $date ? day_bookings($pdo, $churchId, $date) : [];
 $activeCount = count(array_filter($bookings, fn($b) => !in_array($b['status'], ['cancelled', 'rejected'], true)));
 
+// The overview strip: the next 30 days.
+$soon = sx_confession_slots($pdo, $churchId, $today, date('Y-m-d', strtotime($today . ' +30 days')));
+$soonTimes = $soonCap = $soonBooked = 0;
+foreach ($soon as $slots) foreach ($slots as $s) { $soonTimes++; $soonCap += $s['max']; $soonBooked += $s['booked']; }
+$nextDay = array_key_first($soon);
+$nextSlots = $nextDay ? $soon[$nextDay] : [];
+$todaySlots = $soon[$today] ?? [];
+$todayBooked = array_sum(array_column($todaySlots, 'booked'));
+
+/** "9:00 AM – 10:30 AM" for a day's times (first to last). */
+function cm_span(array $slots): string
+{
+    if (!$slots) return '';
+    $t = array_keys($slots);
+    return count($t) === 1 ? sx_time_label($t[0]) : sx_time_label($t[0]) . ' – ' . sx_time_label(end($t));
+}
+
 // The Add / Edit form: the saved day, or what was typed before an error, or a blank one.
 if (!$form) {
     $first = $daySlots ? reset($daySlots) : null;
-    $form = ['location' => $first['location'] ?? '', 'max' => $first['max'] ?? 1, 'times' => array_keys($daySlots)];
+    $form = ['location' => $first['location'] ?? '', 'max' => $first['max'] ?? 1, 'times' => array_keys($daySlots), 'repeat' => 0];
 }
 function cm_url(array $q): string { return 'confession-manage.php?' . http_build_query(array_filter($q, fn($v) => $v !== '' && $v !== null)); }
 $q = ['church' => $churchId];
+
+// The day's schedule: every time of the day with its bookings (a booking at a time that no longer exists still shows).
+$schedule = [];
+foreach ($daySlots as $t => $s) $schedule[$t] = $s + ['people' => []];
+foreach ($bookings as $b) {
+    $schedule[$b['time']] ??= ['location' => '', 'max' => 0, 'booked' => 0, 'people' => []];
+    $schedule[$b['time']]['people'][] = $b;
+}
+ksort($schedule);
+$dayCap = array_sum(array_column($daySlots, 'max'));
 
 $pageTitle = 'Confession Management';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="sx-page cm-page">
-    <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading">
-        <h1>Confession Management</h1>
-        <p><?= e($church['church_name']) ?></p>
-    </header>
+<main class="sx-page cm-page cmx">
+    <?php admin_hero($dashboard, 'Back to dashboard', 'Sacraments · Reconciliation', 'Confession Management', 'Confession times, notes for parishioners and the booking list for your parish.', (int)$churchId); ?>
 
     <?php if ($isSuper): ?>
         <form method="get" class="sx-pick">
@@ -195,158 +230,237 @@ include __DIR__ . '/includes/header.php';
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
     <?php if ($error): ?><div class="alert info-alert" role="alert"><?= e($error) ?></div><?php endif; ?>
 
+    <!-- At a glance: the next 30 days -->
+    <section class="cmx-stats" aria-label="Confession at a glance">
+        <a class="cmx-stat is-next" href="<?= $nextDay ? e(cm_url($q + ['month' => substr($nextDay, 0, 7), 'date' => $nextDay])) . '#day' : '#slot-form' ?>">
+            <span class="cmx-stat-ico"><?= sx_icon('calendar', 18) ?></span>
+            <span class="cmx-stat-t">
+                <small>Next confession</small>
+                <b><?= $nextDay ? e($nextDay === $today ? 'Today' : date('D, j M', strtotime($nextDay))) : 'None scheduled' ?></b>
+                <em><?= $nextDay ? e(count($nextSlots) . (count($nextSlots) === 1 ? ' time' : ' times') . ' · ' . cm_span($nextSlots)) : 'Add times below' ?></em>
+            </span>
+        </a>
+        <div class="cmx-stat">
+            <span class="cmx-stat-ico"><?= sx_icon('clock', 18) ?></span>
+            <span class="cmx-stat-t"><small>Next 30 days</small><b><?= count($soon) ?> <?= count($soon) === 1 ? 'day' : 'days' ?></b><em><?= $soonTimes ?> time <?= $soonTimes === 1 ? 'slot' : 'slots' ?></em></span>
+        </div>
+        <div class="cmx-stat">
+            <span class="cmx-stat-ico"><?= sx_icon('user', 18) ?></span>
+            <span class="cmx-stat-t"><small>Places booked</small><b><?= $soonBooked ?> <span>of <?= $soonCap ?></span></b>
+                <i class="cmx-bar" aria-hidden="true"><i style="width: <?= $soonCap ? min(100, round($soonBooked / $soonCap * 100)) : 0 ?>%"></i></i></span>
+        </div>
+        <div class="cmx-stat">
+            <span class="cmx-stat-ico"><?= sx_icon('check', 18) ?></span>
+            <span class="cmx-stat-t"><small>Today</small><b><?= $todaySlots ? $todayBooked . ' ' . ($todayBooked === 1 ? 'booking' : 'bookings') : 'No confession' ?></b><em><?= $todaySlots ? e(cm_span($todaySlots)) : e(date('l, j M')) ?></em></span>
+        </div>
+    </section>
+
     <div class="cm-top">
         <section class="cm-cal-card" aria-label="Choose a date">
             <div class="cf-month">
                 <a class="cf-arrow" href="<?= e(cm_url($q + ['month' => $prevMonth])) ?>" aria-label="Previous month"><?= sx_icon('left', 18) ?></a>
-                <h2><?= e(date('F, Y', strtotime($monthStart))) ?></h2>
+                <h2><?= e(date('F Y', strtotime($monthStart))) ?></h2>
                 <a class="cf-arrow" href="<?= e(cm_url($q + ['month' => $nextMonth])) ?>" aria-label="Next month"><?= sx_icon('right', 18) ?></a>
             </div>
+            <?php if ($month !== date('Y-m')): ?><a class="cmx-today" href="<?= e(cm_url($q + ['month' => date('Y-m'), 'date' => $today])) ?>">Back to today</a><?php endif; ?>
             <div class="cf-cal" role="grid">
                 <?php foreach (['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as $i => $d): ?><span class="cf-dow<?= $i === 0 ? ' is-sun' : '' ?>" role="columnheader"><?= $d ?></span><?php endforeach; ?>
                 <?php for ($i = 0; $i < $startDow; $i++): ?><span></span><?php endfor; ?>
                 <?php for ($d = 1; $d <= $daysInMonth; $d++):
                     $iso = sprintf('%s-%02d', $month, $d);
                     $sun = ($startDow + $d - 1) % 7 === 0;
-                    $cls = 'cf-day' . ($sun ? ' is-sun' : '') . ($iso === $date ? ' is-selected' : '') . (isset($monthSlots[$iso]) ? ' has-slots' : '') . ($iso < $today ? ' is-past' : '');
+                    $s = $monthSlots[$iso] ?? [];
+                    $full = $s && !array_filter($s, fn($x) => $x['booked'] < $x['max']);
+                    $bk = array_sum(array_column($s, 'booked'));
+                    $tip = $s ? count($s) . (count($s) === 1 ? ' time' : ' times') . ' · ' . $bk . ' booked' . ($full ? ' · full' : '') : 'No confession times';
+                    $cls = 'cf-day' . ($sun ? ' is-sun' : '') . ($iso === $date ? ' is-selected' : '') . ($s ? ' has-slots' : '') . ($full ? ' is-full' : '') . ($iso === $today ? ' is-today' : '') . ($iso < $today ? ' is-past' : '');
                 ?>
-                    <a class="<?= $cls ?>" href="<?= e(cm_url($q + ['month' => $month, 'date' => $iso])) ?>"<?= $iso === $date ? ' aria-current="date"' : '' ?>><?= $d ?></a>
+                    <a class="<?= $cls ?>" href="<?= e(cm_url($q + ['month' => $month, 'date' => $iso])) ?>#slot-form" title="<?= e(date('D j M', strtotime($iso)) . ': ' . $tip) ?>"<?= $iso === $date ? ' aria-current="date"' : '' ?>><?= $d ?></a>
                 <?php endfor; ?>
             </div>
-            <div class="cm-cal-foot">
-                <div>
-                    <strong><?= $date ? e(date('j M Y', strtotime($date))) : 'No day chosen' ?></strong>
-                    <small><?= !$date ? 'Choose a day above' : ($daySlots ? count($daySlots) . ($daySlots ? (count($daySlots) === 1 ? ' slot' : ' slots') : '') . ' configured' : 'No slots configured') ?></small>
-                </div>
-                <?php if ($date && $date >= $today): ?><a class="cm-add-btn" href="#slot-form"><?= sx_icon('plus', 14) ?> Add Slots</a><?php endif; ?>
-            </div>
-            <p class="dp-key"><span class="dp-swatch has"></span> Days with confession times are marked.</p>
+            <ul class="cmx-legend">
+                <li><i class="is-open"></i> Times open</li>
+                <li><i class="is-full"></i> Fully booked</li>
+                <li><i class="is-today"></i> Today</li>
+            </ul>
         </section>
 
-        <form method="post" action="confession-manage.php" class="cm-form" id="slot-form">
+        <form method="post" action="confession-manage.php" class="cm-form cmx-form" id="slot-form">
             <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
             <input type="hidden" name="action" value="save_slots">
             <input type="hidden" name="church" value="<?= $churchId ?>">
             <input type="hidden" name="month" value="<?= e($month) ?>">
-            <h2><?= $daySlots ? 'Edit Confession Slots' : 'Add Confession Slot' ?></h2>
+            <div class="cmx-form-head">
+                <div>
+                    <h2><?= $daySlots ? 'Edit confession times' : 'Add confession times' ?></h2>
+                    <p><?= $date ? e(date('l, j F Y', strtotime($date))) : 'Choose a day on the calendar, or pick a date below.' ?></p>
+                </div>
+                <?php if ($daySlots): ?><span class="cmx-pill"><?= count($daySlots) ?> <?= count($daySlots) === 1 ? 'time' : 'times' ?> saved</span><?php endif; ?>
+            </div>
+            <?php if ($date && $date < $today): ?><p class="cmx-past"><?= sx_icon('info', 15) ?> This day has passed, so its times can no longer be changed.</p><?php endif; ?>
 
-            <div class="pfield">
-                <label for="cm-date">Date <span class="req">*</span></label>
-                <input type="date" id="cm-date" name="date" value="<?= e($date) ?>" min="<?= e($today) ?>" required>
-            </div>
-            <div class="pfield">
-                <label for="cm-loc">Location</label>
-                <input type="text" id="cm-loc" name="location" maxlength="100" placeholder="e.g. Confessional, Main Church" value="<?= e($form['location']) ?>">
-            </div>
-            <div class="pfield">
-                <label for="cm-max">Max Bookings Per Slot</label>
-                <input type="number" id="cm-max" name="max" min="1" max="50" value="<?= (int)$form['max'] ?>" required>
-            </div>
-            <div class="pfield">
-                <span class="sx-label">Time Slots</span>
-                <div class="cm-chips" id="cm-chips" data-times="<?= e(json_encode($form['times'])) ?>"></div>
-                <div class="cm-addtime">
-                    <input type="time" id="cm-time" step="300" value="09:00" aria-label="Time to add">
-                    <button type="button" class="cm-add" id="cm-add-time">Add</button>
+            <div class="cmx-row">
+                <div class="pfield">
+                    <label for="cm-date">Date <span class="req">*</span></label>
+                    <input type="date" id="cm-date" name="date" value="<?= e($date) ?>" min="<?= e($today) ?>" required data-url="<?= e(cm_url($q)) ?>">
+                </div>
+                <div class="pfield">
+                    <label for="cm-repeat">Repeat</label>
+                    <select id="cm-repeat" name="repeat">
+                        <option value="0">Only this day</option>
+                        <?php foreach ([4, 8, 12] as $w): ?><option value="<?= $w ?>" <?= (int)($form['repeat'] ?? 0) === $w ? 'selected' : '' ?>>Weekly for <?= $w ?> more weeks</option><?php endforeach; ?>
+                    </select>
                 </div>
             </div>
+            <div class="cmx-row">
+                <div class="pfield">
+                    <label for="cm-loc">Location</label>
+                    <input type="text" id="cm-loc" name="location" maxlength="100" placeholder="e.g. Confessional, Main Church" value="<?= e($form['location']) ?>">
+                </div>
+                <div class="pfield is-small">
+                    <label for="cm-max">Places per time</label>
+                    <input type="number" id="cm-max" name="max" min="1" max="50" value="<?= (int)$form['max'] ?>" required>
+                </div>
+            </div>
+
+            <div class="pfield cmx-times">
+                <span class="sx-label">Times <small id="cm-count"></small></span>
+                <div class="cm-chips" id="cm-chips" data-times="<?= e(json_encode($form['times'])) ?>"></div>
+                <div class="cmx-add">
+                    <div class="cmx-add-one">
+                        <input type="time" id="cm-time" step="300" value="09:00" aria-label="Time to add">
+                        <button type="button" class="cmx-btn" id="cm-add-time"><?= sx_icon('plus', 14) ?> Add time</button>
+                    </div>
+                    <details class="cmx-range">
+                        <summary>Add a range of times</summary>
+                        <div class="cmx-range-row">
+                            <label>From <input type="time" id="cm-from" step="300" value="09:00"></label>
+                            <label>To <input type="time" id="cm-to" step="300" value="11:00"></label>
+                            <label>Every <select id="cm-every"><option value="10">10 min</option><option value="15" selected>15 min</option><option value="20">20 min</option><option value="30">30 min</option><option value="60">1 hour</option></select></label>
+                            <button type="button" class="cmx-btn" id="cm-add-range">Add range</button>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
             <div class="cm-form-actions">
-                <a class="cm-cancel" href="<?= e(cm_url($q + ['month' => $month, 'date' => $date])) ?>">Cancel</a>
-                <button type="submit" class="cm-create">Create Slots</button>
+                <?php if ($date): ?><a class="cm-cancel" href="<?= e(cm_url($q + ['month' => $month])) ?>">Clear</a><?php endif; ?>
+                <button type="submit" class="cm-create"<?= $date && $date < $today ? ' disabled' : '' ?>><?= sx_icon('check', 15) ?> <?= $daySlots ? 'Save changes' : 'Create slots' ?></button>
             </div>
         </form>
     </div>
+
+    <?php if ($date): ?>
+    <!-- The chosen day: every time with its places and who booked -->
+    <section class="cmx-day" id="day" aria-label="Confession schedule for <?= e(date('j F Y', strtotime($date))) ?>">
+        <header class="cmx-day-head">
+            <div>
+                <span class="cmx-kicker">Day schedule</span>
+                <h2><?= e(date('l, j F Y', strtotime($date))) ?></h2>
+                <p><?= $daySlots ? e(count($daySlots) . (count($daySlots) === 1 ? ' time' : ' times') . ' · ' . $activeCount . ' of ' . $dayCap . ' places booked' . (($l = reset($daySlots)['location'] ?? '') ? ' · ' . $l : '')) : 'No confession times on this day.' ?></p>
+            </div>
+            <div class="cmx-day-tools no-print">
+                <?php if ($bookings): ?><button type="button" class="cmx-tool" onclick="window.print()"><?= sx_icon('print', 15) ?> Print day list</button><?php endif; ?>
+                <?php if ($daySlots && $date >= $today): ?>
+                    <a class="cmx-tool" href="#slot-form"><?= sx_icon('pencil', 14) ?> Edit times</a>
+                    <form method="post" action="confession-manage.php" class="inline-form">
+                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                        <input type="hidden" name="action" value="delete_day">
+                        <input type="hidden" name="church" value="<?= $churchId ?>">
+                        <input type="hidden" name="month" value="<?= e($month) ?>">
+                        <input type="hidden" name="date" value="<?= e($date) ?>">
+                        <button type="submit" class="cmx-tool is-danger" data-confirm="Remove all confession times for <?= e(date('j F Y', strtotime($date))) ?>? This cannot be undone."><?= sx_icon('trash', 14) ?> Remove day</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+        </header>
+
+        <?php if (!$schedule): ?>
+            <div class="cmx-empty">
+                <span><?= sx_icon('clock', 22) ?></span>
+                <b>Nothing scheduled yet</b>
+                <p><?= $date >= $today ? 'Add the confession times for this day with the form above.' : 'There were no confession times on this day.' ?></p>
+            </div>
+        <?php else: ?>
+            <ol class="cmx-slots">
+                <?php foreach ($schedule as $t => $s):
+                    $live = array_values(array_filter($s['people'], fn($b) => !in_array($b['status'], ['cancelled', 'rejected'], true)));
+                    $n = count($live); $max = (int)$s['max'];
+                    $state = !$max ? 'is-gone' : ($n >= $max ? 'is-full' : ($n ? 'is-some' : 'is-free'));
+                ?>
+                    <li class="cmx-slot <?= $state ?>">
+                        <div class="cmx-slot-time">
+                            <b><?= e(sx_time_label($t)) ?></b>
+                            <?php if ($max): ?>
+                                <span class="cmx-cap"><i class="cmx-bar"><i style="width: <?= min(100, round($n / $max * 100)) ?>%"></i></i><?= $n ?> / <?= $max ?></span>
+                                <small><?= $n >= $max ? 'Full' : ($max - $n) . ' ' . ($max - $n === 1 ? 'place' : 'places') . ' left' ?></small>
+                            <?php else: ?><small>Time removed</small><?php endif; ?>
+                        </div>
+                        <div class="cmx-people">
+                            <?php if (!$s['people']): ?><p class="cmx-none">No bookings yet</p><?php endif; ?>
+                            <?php foreach ($s['people'] as $b):
+                                $cancelled = in_array($b['status'], ['cancelled', 'rejected'], true);
+                                $parts = preg_split('/\s+/', trim($b['user_name']));
+                                $ini = strtoupper(mb_substr($parts[0] ?? '', 0, 1) . (count($parts) > 1 ? mb_substr(end($parts), 0, 1) : ''));
+                            ?>
+                                <div class="cmx-person<?= $cancelled ? ' is-cancelled' : '' ?>">
+                                    <span class="cm-ini" aria-hidden="true"><?= e($ini) ?></span>
+                                    <div class="cmx-person-t">
+                                        <b><?= e($b['user_name']) ?></b>
+                                        <small><?= e(sx_ref((int)$b['application_id'])) ?><?php if ($b['user_phone']): ?> &middot; <a href="tel:<?= e(preg_replace('/[^+0-9]/', '', $b['user_phone'])) ?>"><?= e($b['user_phone']) ?></a><?php endif; ?></small>
+                                    </div>
+                                    <span class="sx-badge <?= $cancelled ? 'is-draft' : 'is-ok' ?>"><?= $cancelled ? 'Cancelled' : 'Confirmed' ?></span>
+                                    <form method="post" action="confession-manage.php" class="inline-form no-print">
+                                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
+                                        <input type="hidden" name="church" value="<?= $churchId ?>">
+                                        <input type="hidden" name="month" value="<?= e($month) ?>">
+                                        <input type="hidden" name="date" value="<?= e($date) ?>">
+                                        <input type="hidden" name="id" value="<?= (int)$b['application_id'] ?>">
+                                        <?php if (!$cancelled): ?><button type="submit" name="action" value="cancel_booking" class="cm-cancel-btn" data-confirm="Cancel <?= e($b['user_name']) ?>'s booking? They will be emailed. This cannot be undone.">Cancel</button><?php endif; ?>
+                                        <button type="submit" name="action" value="delete_booking" class="cm-trash is-grey" data-confirm="Delete this booking record? This cannot be undone." aria-label="Delete booking" title="Delete record"><?= sx_icon('trash', 14) ?></button>
+                                    </form>
+                                </div>
+                            <?php endforeach; ?>
+                        </div>
+                    </li>
+                <?php endforeach; ?>
+            </ol>
+        <?php endif; ?>
+    </section>
+    <?php endif; ?>
 
     <?php
     $stmt = $pdo->prepare("SELECT notes FROM sacrament_schedules WHERE church_id = ? AND sacrament = 'confession'");
     $stmt->execute([$churchId]);
     $savedNotes = (string)$stmt->fetchColumn();
     ?>
-    <form method="post" action="confession-manage.php" class="cm-notes" id="notes">
+    <form method="post" action="confession-manage.php" class="cm-notes cmx-notes" id="notes">
         <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
         <input type="hidden" name="action" value="save_notes">
         <input type="hidden" name="church" value="<?= (int)$churchId ?>">
         <?php if ($date): ?><input type="hidden" name="date" value="<?= e($date) ?>"><?php endif; ?>
         <input type="hidden" name="month" value="<?= e($month) ?>">
         <div class="cm-notes-head">
-            <h2>Notes for parishioners</h2>
-            <p>Shown on the Confession booking page of <?= e($church['church_name']) ?>, next to the booking summary.</p>
+            <span class="cmx-notes-ico"><?= sx_icon('dialogue', 18) ?></span>
+            <div>
+                <h2>Notes for parishioners</h2>
+                <p>Shown on the Confession booking page of <?= e($church['church_name']) ?>, next to the booking summary.</p>
+            </div>
         </div>
-        <textarea name="notes" rows="4" maxlength="1000" aria-label="Notes for parishioners" placeholder="e.g. Please arrive 10 minutes early. Confession is also heard after the Saturday evening Mass."><?= e($notesDraft ?? $savedNotes) ?></textarea>
+        <textarea name="notes" id="cm-notes" rows="4" maxlength="1000" aria-label="Notes for parishioners" placeholder="e.g. Please arrive 10 minutes early. Confession is also heard after the Saturday evening Mass."><?= e($notesDraft ?? $savedNotes) ?></textarea>
         <div class="cm-notes-foot">
-            <span class="cm-notes-hint">Up to 1,000 characters. Leave empty to show no notes.</span>
+            <span class="cm-notes-hint"><span id="cm-notes-n">0</span> / 1,000 characters &middot; leave empty to show no notes</span>
             <button type="submit" class="btn-save">Save notes</button>
         </div>
     </form>
-
-    <?php if ($date): ?>
-    <section class="cm-list" aria-label="Confession booking list">
-        <h2 class="cm-list-title">Confession Booking List</h2>
-        <div class="cm-list-head">
-            <h3><?= e(date('j F Y', strtotime($date))) ?></h3>
-            <?php if ($daySlots): ?>
-            <div class="cm-list-tools">
-                <a class="cm-edit" href="#slot-form"><?= sx_icon('pencil', 14) ?> Edit Slots</a>
-                <form method="post" action="confession-manage.php" class="inline-form">
-                    <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                    <input type="hidden" name="action" value="delete_day">
-                    <input type="hidden" name="church" value="<?= $churchId ?>">
-                    <input type="hidden" name="month" value="<?= e($month) ?>">
-                    <input type="hidden" name="date" value="<?= e($date) ?>">
-                    <button type="submit" class="cm-trash" data-confirm="Remove all confession slots for <?= e(date('j F Y', strtotime($date))) ?>? This cannot be undone." aria-label="Remove all slots for this day"><?= sx_icon('trash', 15) ?></button>
-                </form>
-            </div>
-            <?php endif; ?>
-        </div>
-
-        <?php if (!$daySlots): ?>
-            <p class="ann-empty">No confession slots are set up for this day. Use <b>Add Slots</b> above to create some.</p>
-        <?php else: ?>
-            <div class="cm-avail">
-                <h4>Available time</h4>
-                <div class="cf-times">
-                    <?php foreach ($daySlots as $t => $s): $full = $s['booked'] >= $s['max']; ?>
-                        <span class="cf-time cm-pill<?= $full ? ' is-taken' : '' ?>" title="<?= $s['booked'] ?> of <?= $s['max'] ?> booked<?= $s['location'] ? ' · ' . e($s['location']) : '' ?>"><?= e(sx_time_label($t)) ?><?= $full ? ' (Full)' : '' ?></span>
-                    <?php endforeach; ?>
-                </div>
-                <?php $loc = reset($daySlots)['location'] ?? ''; if ($loc): ?><p class="cm-loc"><?= sx_icon('church', 14) ?> <?= e($loc) ?></p><?php endif; ?>
-            </div>
-        <?php endif; ?>
-
-        <div class="cm-bookings">
-            <h4>Bookings &mdash; <?= $activeCount ?> total</h4>
-            <?php if (!$bookings): ?>
-                <p class="cm-none">No bookings for this day yet.</p>
-            <?php endif; ?>
-            <?php foreach ($bookings as $b):
-                $cancelled = in_array($b['status'], ['cancelled', 'rejected'], true);
-                $parts = preg_split('/\s+/', trim($b['user_name']));
-                $ini = strtoupper(mb_substr($parts[0] ?? '', 0, 1) . (count($parts) > 1 ? mb_substr(end($parts), 0, 1) : ''));
-            ?>
-                <div class="cm-row<?= $cancelled ? ' is-cancelled' : '' ?>">
-                    <span class="cm-ini" aria-hidden="true"><?= e($ini) ?></span>
-                    <div class="cm-who"><b><?= e($b['user_name']) ?></b><small><?= e(sx_time_label($b['time'])) ?><?= $b['user_phone'] ? ' &middot; ' . e($b['user_phone']) : '' ?></small></div>
-                    <span class="sx-badge <?= $cancelled ? 'is-draft' : 'is-ok' ?>"><?= $cancelled ? 'cancelled' : 'confirmed' ?></span>
-                    <form method="post" action="confession-manage.php" class="inline-form">
-                        <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
-                        <input type="hidden" name="church" value="<?= $churchId ?>">
-                        <input type="hidden" name="month" value="<?= e($month) ?>">
-                        <input type="hidden" name="date" value="<?= e($date) ?>">
-                        <input type="hidden" name="id" value="<?= (int)$b['application_id'] ?>">
-                        <?php if (!$cancelled): ?><button type="submit" name="action" value="cancel_booking" class="cm-cancel-btn" data-confirm="Cancel <?= e($b['user_name']) ?>'s booking? This cannot be undone.">Cancel</button><?php endif; ?>
-                        <button type="submit" name="action" value="delete_booking" class="cm-trash is-grey" data-confirm="Delete this booking record? This cannot be undone." aria-label="Delete booking"><?= sx_icon('trash', 14) ?></button>
-                    </form>
-                </div>
-            <?php endforeach; ?>
-        </div>
-    </section>
-    <?php endif; ?>
 </main>
 <script>
 (function () {
-    var chips = document.getElementById('cm-chips'), times = [];
+    // Times: chips with a remove button; single time or a range ("9:00 to 11:00 every 15 min").
+    var chips = document.getElementById('cm-chips'), countEl = document.getElementById('cm-count'), times = [];
     try { times = JSON.parse(chips.dataset.times || '[]'); } catch (e) {}
-    function label(t) { var p = t.split(':'), h = +p[0]; return (h % 12 || 12) + ':' + p[1] + ' ' + (h < 12 ? 'am' : 'pm'); }
+    function label(t) { var p = t.split(':'), h = +p[0]; return (h % 12 || 12) + ':' + p[1] + ' ' + (h < 12 ? 'AM' : 'PM'); }
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
     function draw() {
         times.sort();
         chips.innerHTML = '';
@@ -358,13 +472,30 @@ include __DIR__ . '/includes/header.php';
             c.querySelector('button').addEventListener('click', function () { times = times.filter(function (x) { return x !== t; }); draw(); });
             chips.appendChild(c);
         });
-        if (!times.length) chips.innerHTML = '<span class="cm-chip-none">No times yet &mdash; add one below.</span>';
+        if (!times.length) chips.innerHTML = '<span class="cm-chip-none">No times yet. Add one below, or add a range.</span>';
+        countEl.textContent = times.length ? '(' + times.length + ')' : '';
     }
-    document.getElementById('cm-add-time').addEventListener('click', function () {
-        var v = document.getElementById('cm-time').value;
-        if (v && times.indexOf(v) === -1) { times.push(v); draw(); }
+    function add(t) { if (t && times.indexOf(t) === -1 && times.length < 24) times.push(t); }
+    document.getElementById('cm-add-time').addEventListener('click', function () { add(document.getElementById('cm-time').value); draw(); });
+    document.getElementById('cm-add-range').addEventListener('click', function () {
+        var f = document.getElementById('cm-from').value, to = document.getElementById('cm-to').value, step = +document.getElementById('cm-every').value;
+        if (!f || !to) return;
+        var a = +f.slice(0, 2) * 60 + +f.slice(3), b = +to.slice(0, 2) * 60 + +to.slice(3);
+        for (var m = a; m <= b; m += step) add(pad(Math.floor(m / 60)) + ':' + pad(m % 60));
+        draw();
     });
     draw();
+
+    // Picking a date in the form opens that day (its saved times load into the form).
+    var dateIn = document.getElementById('cm-date');
+    dateIn.addEventListener('change', function () {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateIn.value)) location.href = dateIn.dataset.url + '&month=' + dateIn.value.slice(0, 7) + '&date=' + dateIn.value + '#slot-form';
+    });
+
+    // Notes: live character count.
+    var notes = document.getElementById('cm-notes'), n = document.getElementById('cm-notes-n');
+    function count() { n.textContent = notes.value.length.toLocaleString(); }
+    notes.addEventListener('input', count); count();
 })();
 </script>
 <?php include __DIR__ . '/includes/footer.php'; ?>

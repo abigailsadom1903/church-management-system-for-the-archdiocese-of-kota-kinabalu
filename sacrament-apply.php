@@ -276,7 +276,7 @@ include __DIR__ . '/includes/header.php';
                     <h2>Infant Baptism <small>(Infant &ndash; 7 years old)</small></h2>
                     <?php if ($sched && ($sched['line_date'] || $sched['line_brief'] || $sched['line_close'])): ?>
                         <ul>
-                            <?php if ($sched['line_date']): ?><li><?= sx_icon('check', 14) ?><span><b>Date:</b> <?= e($sched['line_date']) ?></span></li><?php endif; ?>
+                            <?php if ($sched['line_date']): ?><li><?= sx_icon('check', 14) ?><span><b>Date:</b> <?= e(date('l, j F Y', strtotime($sched['line_date']))) ?></span></li><?php endif; ?>
                             <?php if ($sched['line_brief']): ?><li><?= sx_icon('check', 14) ?><span><b>Godparent briefing:</b> <?= e($sched['line_brief']) ?></span></li><?php endif; ?>
                             <?php if ($sched['line_close']): ?><li><?= sx_icon('check', 14) ?><span><b>Registration Deadline:</b> <?= e($sched['line_close']) ?></span></li><?php endif; ?>
                         </ul>
@@ -287,10 +287,10 @@ include __DIR__ . '/includes/header.php';
                 </aside>
             <?php elseif ($cfg['side'] === 'anointing'): ?>
                 <aside class="sx-side is-plain" aria-label="Emergency and guidance">
-                    <?php if ($sched && $sched['line_date']): ?>
+                    <?php if ($sched && $sched['line_close']): ?>
                         <div class="sx-emergency">
                             <span class="sx-emergency-tag"><?= sx_icon('star', 12) ?> After-hours emergency</span>
-                            <a class="sx-emergency-num" href="tel:<?= e(preg_replace('/[^+0-9]/', '', $sched['line_date'])) ?>"><?= e($sched['line_date']) ?></a>
+                            <a class="sx-emergency-num" href="tel:<?= e(preg_replace('/[^+0-9]/', '', $sched['line_close'])) ?>"><?= e($sched['line_close']) ?></a>
                             <small>Reserved for Viaticum and imminent danger of death.</small>
                         </div>
                     <?php endif; ?>
@@ -309,7 +309,7 @@ include __DIR__ . '/includes/header.php';
                     <h2><?= e($cfg['title']) ?></h2>
                     <?php if ($sched && ($sched['line_date'] || $sched['line_brief'] || $sched['line_close'])): ?>
                         <ul>
-                            <?php if ($sched['line_date']): ?><li><?= sx_icon('check', 14) ?><span><b>Date:</b> <?= e($sched['line_date']) ?></span></li><?php endif; ?>
+                            <?php if ($sched['line_date']): ?><li><?= sx_icon('check', 14) ?><span><b>Date:</b> <?= e(date('l, j F Y', strtotime($sched['line_date']))) ?></span></li><?php endif; ?>
                             <?php if ($sched['line_brief']): ?><li><?= sx_icon('check', 14) ?><span><b>Note:</b> <?= e($sched['line_brief']) ?></span></li><?php endif; ?>
                             <?php if ($sched['line_close']): ?><li><?= sx_icon('check', 14) ?><span><b>Registration Deadline:</b> <?= e($sched['line_close']) ?></span></li><?php endif; ?>
                         </ul>

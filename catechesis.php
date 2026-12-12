@@ -56,6 +56,10 @@ $lessonsOf = [];
 foreach ($active as ['p' => $p]) $lessonsOf[(int)$p['program_id']] = cat_lessons($pdo, (int)$p['program_id']);
 $lessonsDone = cat_lessons_done($pdo, array_column($mine, 'enrolment_id'));
 
+// Programs this parishioner teaches (any parish they were assigned in). Their account role stays "user".
+require __DIR__ . '/includes/catechesis_access.php';
+$teaching = $isUser ? cat_teaching_programs($pdo, $userId) : [];
+
 $pageTitle = 'Catechesis Programs';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
@@ -103,6 +107,38 @@ include __DIR__ . '/includes/header.php';
             <p class="ann-empty">Choose your home parish on <a href="profile.php">your profile</a> to see your church's catechesis programs.</p>
         <?php endif; ?>
 
+        <?php if ($teaching): ?>
+            <!-- My Teaching Programs: the programs this parishioner was assigned to teach (catechesis_teachers) -->
+            <section class="kx-section" id="teaching" aria-labelledby="kx-teach-title">
+                <div class="kx-section-head">
+                    <h2 id="kx-teach-title">My Teaching Programs</h2>
+                    <span class="kx-section-meta"><?= count($teaching) ?> program<?= count($teaching) === 1 ? '' : 's' ?></span>
+                </div>
+                <div class="ct-teach-grid">
+                    <?php foreach ($teaching as $t): $tp = (int)$t['program_id']; ?>
+                        <article class="ct-teach-card">
+                            <p class="ct-teach-role"><?= e(CAT_TEACHER_ROLES[$t['role_label']] ?? 'Teacher') ?></p>
+                            <h3><?= e($t['title']) ?><?= $t['term_label'] ? ' ' . e($t['term_label']) : '' ?></h3>
+                            <ul class="cat-meta">
+                                <li><?= cat_icon('pin', 15) ?> <span><?= e($t['church_name']) ?><?= $t['location'] ? ' &middot; ' . e($t['location']) : '' ?></span></li>
+                                <li><?= cat_icon('calendar', 15) ?> <span><?= e(cat_schedule_text($t)) ?></span></li>
+                                <li><?= cat_icon('users', 15) ?> <span><?= (int)$t['students'] ?> enrolled<?= (int)$t['completed'] ? ' &middot; ' . (int)$t['completed'] . ' completed' : '' ?></span></li>
+                                <li><?= cat_icon('check', 15) ?> <span>Attendance <?= $t['rate'] === null ? 'not taken yet' : $t['rate'] . '% present' ?></span></li>
+                            </ul>
+                            <p class="ct-teach-next"><b>Upcoming:</b>
+                                <?php if ($t['upcoming']): ?><?= e(implode(' · ', array_map(fn($s) => date('D j M', strtotime($s['session_date'])) . ($s['topic'] ? ' (' . $s['topic'] . ')' : ''), $t['upcoming']))) ?>
+                                <?php else: ?><?= e(date('D j M', strtotime($t['next_scheduled']))) ?> <span class="muted">(from the schedule)</span><?php endif; ?></p>
+                            <div class="ct-teach-btns">
+                                <a class="kx-btn is-primary" href="catechesis-teach.php?program=<?= $tp ?>">Manage program <?= cat_icon('arrow', 14) ?></a>
+                                <?php if ($t['can_manage_attendance']): ?><a class="kx-btn" href="catechesis-teach.php?program=<?= $tp ?>&amp;view=attend"><?= cat_icon('check', 14) ?> Take attendance</a><?php endif; ?>
+                                <a class="kx-btn" href="catechesis-lessons.php?program=<?= $tp ?>"><?= cat_icon('book', 14) ?> <?= $t['can_manage_lessons'] ? 'Lesson materials' : 'View lessons' ?> (<?= (int)$t['lesson_count'] ?>)</a>
+                            </div>
+                        </article>
+                    <?php endforeach; ?>
+                </div>
+            </section>
+        <?php endif; ?>
+
         <?php if ($isUser && $active): ?>
             <!-- My progress: one card per program I attend, and the next lesson -->
             <section class="kx-section" id="my-progress" aria-labelledby="kx-progress-title">
@@ -116,7 +152,7 @@ include __DIR__ . '/includes/header.php';
                             $pct = cat_progress((int)$en['attendance'], (int)$p['total_sessions']);
                             $marks = $attRows[(int)$en['enrolment_id']] ?? [];
                             [$nPresent, $nAbsent] = cat_attendance_counts($marks);
-                            $undated = (int)($en['attendance_undated'] ?? 0);
+                            $undated = cat_undated($en, $nPresent);
                             $lessons = $lessonsOf[(int)$p['program_id']] ?? [];
                             $nDone = count(array_intersect_key($lessonsDone[(int)$en['enrolment_id']] ?? [], array_flip(array_column($lessons, 'lesson_id'))));
                             // Session strip: undated lessons first, then each dated mark (oldest first), then the sessions still to come.
@@ -152,6 +188,7 @@ include __DIR__ . '/includes/header.php';
                                 <div class="kx-progress-btns">
                                     <a class="kx-btn is-primary" href="catechesis-learn.php?program=<?= (int)$p['program_id'] ?>">Continue learning <?= cat_icon('arrow', 14) ?></a>
                                     <?php if ($lessons): ?><a class="kx-btn" href="catechesis-learn.php?program=<?= (int)$p['program_id'] ?>"><?= cat_icon('book', 14) ?> Lesson materials</a><?php endif; ?>
+                                    <a class="kx-btn" href="catechesis-pass.php?enrolment=<?= (int)$en['enrolment_id'] ?>"><?= cat_icon('check', 14) ?> My class QR</a>
                                 </div>
                             </article>
                         <?php endforeach; ?>

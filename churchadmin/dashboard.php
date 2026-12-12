@@ -5,6 +5,7 @@ require __DIR__ . '/../config/db.php';
 require __DIR__ . '/../includes/church_helpers.php';
 require __DIR__ . '/../includes/report_tools.php';
 require __DIR__ . '/../includes/analytics.php';
+require __DIR__ . '/../includes/dash_insights.php';
 
 $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
 
@@ -22,16 +23,18 @@ $churchId = (int)($church['church_id'] ?? 0);   // 0 = not linked to a church, m
 
 $months = an_months($_GET['range'] ?? null);
 $data = $churchId ? an_data($pdo, $churchId, $months) : null;   // never fall back to every church
+// The briefing always looks at the last 12 months, whatever period the charts show.
+$facts = $churchId ? dash_facts($pdo, $churchId, $months === 12 ? $data : an_data($pdo, $churchId, 12)) : null;
 
 $stmt = $pdo->prepare(
-    "SELECT user_name, user_email, user_phone, created_at
+    "SELECT user_name, user_verified, created_at
        FROM user WHERE church_id = ?
-   ORDER BY created_at DESC, user_id DESC LIMIT 10"
+   ORDER BY created_at DESC, user_id DESC LIMIT 6"
 );
 $stmt->execute([$churchId]);
 $members = $stmt->fetchAll();
 
-$stmt = $pdo->prepare("SELECT COUNT(*) FROM donations WHERE church_id = ? AND status = 'pending'");
+$stmt = $pdo->prepare("SELECT COUNT(*) FROM financial_records WHERE record_type = 'donation' AND church_id = ? AND status = 'pending'");
 $stmt->execute([$churchId]);
 $pendingDonations = (int)$stmt->fetchColumn();
 
@@ -40,92 +43,60 @@ $roleLabel = 'Church Admin';
 $dashPending = $pendingDonations;   // shown as a badge on the navbar's Donations item
 include __DIR__ . '/../includes/dashboard_header.php';
 ?>
-<header class="dash-hero">
-    <div>
-        <p class="dash-eyebrow">Church Admin &middot; Welcome, <?= e($_SESSION['user_name']) ?></p>
-        <h1 class="dash-title"><?= e($church['church_name'] ?? 'No church assigned') ?></h1>
-        <?php
-        $waiting = array_filter([
-            'sacrament application' => $dashSacraments, 'pastoral request' => $dashPastoral, 'donation' => $dashPending,
-        ]);
-        $waitingText = implode(', ', array_map(fn($what, $n) => $n . ' ' . $what . ($n === 1 ? '' : 's'), array_keys($waiting), $waiting));
-        ?>
-        <p class="dash-sub"><?= $waiting ? e($waitingText . ' waiting for your review') . ' &mdash; see below.' : 'Nothing is waiting for review. Manage your parish announcements, bulletins, events and donations.' ?></p>
-    </div>
-    <div class="dash-hero-side">
-        <?php report_tools('../report-all.php', 'Print this dashboard'); ?>
-        <span class="dash-date"><?= e(date('l, j F Y')) ?></span>
-    </div>
-</header>
-
-<h2 class="dash-section-title">Waiting for review</h2>
-<section class="dash-attn" aria-label="Waiting for review">
-    <?php
-    require_once __DIR__ . '/../includes/review_queue.php';
-    $reviewScope = $churchId;   // which church's items (null = every church)
-    foreach ([
-        ['Sacrament applications', $dashSacraments, 'sacraments'],
-        ['Pastoral requests', $dashPastoral, 'pastoral'],
-        ['Donations to review', $dashPending, 'donations'],
-    ] as [$label, $n, $queue]):
-        $href = '../' . ($n ? review_link($pdo, $queue, $reviewScope) : REVIEW_QUEUES[$queue]['page']);
-    ?>
-        <a class="attn-card<?= $n ? ' has-items' : '' ?>" href="<?= e($href) ?>">
-            <b><?= (int)$n ?></b>
-            <span><?= e($label) ?></span>
-            <small><?= $n ? '<u>Review now &rarr;</u>' : 'All clear' ?></small>
-        </a>
-    <?php endforeach; ?>
-</section>
+<div class="dash-home">
+<?php
+$waiting = array_filter([
+    'sacrament application' => $dashSacraments, 'pastoral request' => $dashPastoral, 'donation' => $dashPending,
+]);
+$waitingText = implode(', ', array_map(fn($what, $n) => $n . ' ' . $what . ($n === 1 ? '' : 's'), array_keys($waiting), $waiting));
+dash_greeting('Church Admin', $church['church_name'] ?? 'No church assigned',
+    $waiting ? e($waitingText . ' waiting for your review') . '.' : 'Nothing is waiting for review. Manage your parish announcements, bulletins, events and donations.',
+    '../report-all.php');
+if ($facts) {
+    // A saved AI briefing shows straight away; otherwise the plain one shows and the AI is asked in the background.
+    $brief = dash_briefing($churchId, (string)$church['church_name'], $facts, 'cached');
+    dash_briefing_card($brief ?? ['headline' => $facts['headline'], 'points' => $facts['plain'], 'ai' => false, 'at' => date('H:i')], $churchId, $brief === null);
+    dash_attention($pdo, $churchId, $facts['todo'], $dashSacraments, $dashPastoral, $dashPending);
+} else {
+    dash_review_band($pdo, $churchId, $dashSacraments, $dashPastoral, $dashPending);
+}
+?>
 
 <?php if ($data): ?>
-    <h2 class="dash-section-title">Analytics</h2>
-    <?php an_filters($months); ?>
-    <?php an_render($data); ?>
+    <div class="anx-head">
+        <h2 class="dash-section-title">Analytics</h2>
+        <?php an_filters($months); ?>
+    </div>
+    <p class="an-period">Showing <?= e(strtolower(AN_RANGES[$months])) ?>, from <?= e($data['start']->format('j M Y')) ?> to today.</p>
+    <?php an_render_tabs($data); ?>
 <?php endif; ?>
 
-<section class="panel">
-    <div class="panel-head">
-        <h2>Church Information</h2>
-        <div class="panel-tools"><a class="btn-new" href="../church-information.php"><?= dash_icon('pencil', 15) ?> Edit</a></div>
-    </div>
-    <?php if ($church['church_name'] ?? null): ?>
-        <dl class="info-grid">
-            <div><dt>Location</dt><dd><?= e($church['church_location']) ?: '—' ?></dd></div>
-            <div><dt>Contact</dt><dd><?= e($church['church_contact_details']) ?: '—' ?></dd></div>
-            <div><dt><?= str_contains((string)$church['church_priest'], ',') ? 'Priests' : 'Parish Priest' ?></dt><dd><?= e($church['church_priest']) ?: '—' ?></dd></div>
-            <div><dt>Office Hours</dt><dd><?= e($church['church_office_hours']) ?: '—' ?></dd></div>
-        </dl>
-    <?php else: ?>
-        <p class="empty">Your account is not linked to a church yet. Please contact the Super Admin.</p>
-    <?php endif; ?>
-</section>
-
-<section class="panel" id="parishioners">
+<section class="panel dbx-members" id="parishioners">
     <?php if ($userFlash = $_SESSION['user_flash'] ?? null): unset($_SESSION['user_flash']); ?>
         <div class="alert success cm-flash" role="status"><?= e($userFlash) ?></div>
     <?php endif; ?>
     <div class="panel-head">
-        <h2>Latest Parishioners</h2>
+        <h2>Newest parishioners <span class="panel-sub"><?= number_format((float)($data['members']['total'] ?? 0)) ?> registered</span></h2>
         <?php if ($churchId): ?>
-            <div class="panel-tools"><a class="btn-new" href="../user-form.php"><?= ann_icon('plus', 16) ?> Add Parishioner</a></div>
+            <div class="panel-tools">
+                <a class="panel-link" href="../church-information.php">Church information &rarr;</a>
+                <a class="btn-new" href="../user-form.php"><?= ann_icon('plus', 16) ?> Add Parishioner</a>
+            </div>
         <?php endif; ?>
     </div>
-    <div class="table-wrap">
-        <table>
-            <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Registered</th></tr></thead>
-            <tbody>
+    <?php if ($members): ?>
+        <ul class="dbx-people">
             <?php foreach ($members as $m): ?>
-                <tr>
-                    <td><?= e($m['user_name']) ?></td>
-                    <td><?= e($m['user_email']) ?></td>
-                    <td><?= e($m['user_phone']) ?></td>
-                    <td><?= e(date('j M Y', strtotime($m['created_at']))) ?></td>
-                </tr>
+                <li>
+                    <span class="dbx-av" aria-hidden="true"><?= e(mb_strtoupper(implode('', array_map(fn($w) => mb_substr($w, 0, 1), array_slice(preg_split('/\s+/', trim($m['user_name'])), 0, 2))))) ?></span>
+                    <span class="dbx-people-t"><b><?= e($m['user_name']) ?></b><small>Joined <?= e(date('j M Y', strtotime($m['created_at']))) ?></small></span>
+                    <?php if ($m['user_verified']): ?><span class="dbx-ok" title="Email address verified">Verified</span><?php else: ?><span class="dbx-wait" title="Has not verified their email address yet">Not verified</span><?php endif; ?>
+                </li>
             <?php endforeach; ?>
-            <?php if (!$members): ?><tr><td colspan="4" class="empty">No parishioners have registered with your church yet.</td></tr><?php endif; ?>
-            </tbody>
-        </table>
-    </div>
+        </ul>
+    <?php else: ?>
+        <p class="empty"><?= $churchId ? 'No parishioners have registered with your church yet.' : 'Your account is not linked to a church yet. Please contact the Super Admin.' ?></p>
+    <?php endif; ?>
 </section>
+</div>
 <?php include __DIR__ . '/../includes/dashboard_footer.php'; ?>

@@ -33,7 +33,7 @@ function stored_file_url(?string $file): ?string
 $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $existing = null;
 if ($id) {
-    $stmt = $pdo->prepare('SELECT * FROM bulletins WHERE bulletin_id = ?');
+    $stmt = $pdo->prepare("SELECT post_id AS bulletin_id, church_id, title, topic, language, publish_date AS bulletin_date, file_name, cover_image, body AS content, created_by, created_at FROM announcement_bulletin WHERE post_id = ? AND post_type = 'bulletin'");
     $stmt->execute([$id]);
     $existing = $stmt->fetch();
     if (!$existing) {
@@ -150,13 +150,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $coverName = $newCover ?? ($removeCover ? null : ($existing['cover_image'] ?? null));
 
                 if ($existing) {
-                    $pdo->prepare('UPDATE bulletins SET title = ?, topic = ?, language = ?, bulletin_date = ?, file_name = ?, cover_image = ? WHERE bulletin_id = ?')
+                    $pdo->prepare("UPDATE announcement_bulletin SET title = ?, topic = ?, language = ?, publish_date = ?, file_name = ?, cover_image = ? WHERE post_id = ? AND post_type = 'bulletin'")
                         ->execute([$f['title'], $f['topic'] ?: null, $f['lang'], $f['date'], $pdfName, $coverName, $id]);
                     // Only after the database is updated: drop the files that were replaced or removed.
                     if ($newPdf) delete_bulletin_file($existing['file_name']);
                     if ($existing['cover_image'] && $coverName !== $existing['cover_image']) delete_bulletin_file($existing['cover_image']);
                 } else {
-                    $pdo->prepare('INSERT INTO bulletins (church_id, title, topic, language, bulletin_date, file_name, cover_image, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                    $pdo->prepare("INSERT INTO announcement_bulletin (post_type, church_id, title, topic, language, publish_date, file_name, cover_image, created_by) VALUES ('bulletin', ?, ?, ?, ?, ?, ?, ?, ?)")
                         ->execute([$churchId, $f['title'], $f['topic'] ?: null, $f['lang'], $f['date'], $pdfName, $coverName, (int)$_SESSION['user_id']]);
                 }
                 $_SESSION['admin_flash'] = $existing ? 'Bulletin updated.' : 'Bulletin added.';

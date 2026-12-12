@@ -212,8 +212,7 @@ $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
 <main class="sx-page sr-page ps-page">
-    <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading"><h1>Pastoral &amp; Spiritual Care Services</h1><p><?= e($church['church_name']) ?></p></header>
+    <?php admin_hero($dashboard, 'Back to dashboard', 'Pastoral care · Services', 'Pastoral & Spiritual Care Services', 'The pastoral and spiritual care services parishioners can request from your parish.', (int)$churchId); ?>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
 
     <?php if ($isSuper): ?>

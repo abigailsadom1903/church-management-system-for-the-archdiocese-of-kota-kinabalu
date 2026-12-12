@@ -38,7 +38,7 @@ $noteFields = [
     'baptism'      => ['line_date' => 'Date', 'line_brief' => 'Godparent Briefing', 'line_close' => 'Registration Deadline'],
     'eucharist'    => ['line_date' => 'Date', 'line_brief' => 'Note', 'line_close' => 'Registration Deadline'],
     'confirmation' => ['line_date' => 'Date', 'line_brief' => 'Note', 'line_close' => 'Registration Deadline'],
-    'anointing'    => ['line_date' => 'After-hours Emergency Number'],
+    'anointing'    => ['line_close' => 'After-hours Emergency Number'],
     'matrimony'    => ['line_date' => 'Date', 'line_brief' => 'Note', 'line_close' => 'Registration Deadline'],
 ];
 
@@ -80,7 +80,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
         $fields = $noteFields[$type] ?? [];
-        $lineDate = isset($fields['line_date']) ? mb_substr(trim((string)($_POST['line_date'] ?? '')), 0, 150) : null;
+        $lineDate = isset($fields['line_date']) ? trim((string)($_POST['line_date'] ?? '')) : null;   // a DATE column: Y-m-d or nothing
+        $dd = $lineDate ? DateTime::createFromFormat('Y-m-d', $lineDate) : null;
+        if (!$dd || $dd->format('Y-m-d') !== $lineDate) $lineDate = null;
         $lineBrief = isset($fields['line_brief']) ? mb_substr(trim((string)($_POST['line_brief'] ?? '')), 0, 200) : null;
         $lineClose = isset($fields['line_close']) ? mb_substr(trim((string)($_POST['line_close'] ?? '')), 0, 150) : null;
         $pdo->prepare(
@@ -99,16 +101,45 @@ $stmt->execute([$churchId]);
 $sched = [];
 foreach ($stmt->fetchAll() as $row) $sched[$row['sacrament']] = $row;
 
+// Live numbers for each form: waiting for a decision, approved, and sent this month.
+$stmt = $pdo->prepare(
+    "SELECT sacrament, SUM(status IN ('submitted', 'verifying', 'review')) AS waiting, SUM(status = 'approved') AS approved,
+            SUM(COALESCE(submitted_at, created_at) >= ?) AS month
+       FROM sacrament_applications WHERE church_id = ? AND status <> 'draft' GROUP BY sacrament"
+);
+$stmt->execute([date('Y-m-01'), $churchId]);
+$nums = [];
+foreach ($stmt->fetchAll() as $r) $nums[$r['sacrament']] = array_map('intval', $r);
+
+// The state of each form, as parishioners see it.
+$today = date('Y-m-d');
+$state = [];
+foreach ($forms as $key => $f) {
+    $row = $sched[$key] ?? null;
+    $until = $row['apply_until'] ?? null;
+    $past = $until !== null && $until < $today;
+    $open = ($row === null || (int)$row['is_open'] === 1) && !$past;
+    $state[$key] = ['row' => $row, 'until' => $until, 'past' => $past, 'open' => $open,
+                    'soon' => $open && $until !== null && $until <= date('Y-m-d', strtotime('+14 days'))];
+}
+$openCount = count(array_filter($state, fn($s) => $s['open']));
+$soonNames = array_map(fn($k) => $forms[$k][0], array_keys(array_filter($state, fn($s) => $s['soon'])));
+$waitingAll = array_sum(array_column($nums, 'waiting'));
+
+// Example text for the empty boxes, so the admin knows what parishioners will read there.
+$examples = [
+    'line_date'  => ['default' => ''],
+    'line_brief' => ['default' => 'e.g. Bring your baptism certificate on the day', 'baptism' => 'e.g. Saturday 5 December, 2:00 PM, Parish Hall'],
+    'line_close' => ['default' => 'e.g. 30 November 2026', 'anointing' => 'e.g. 012-345 6789'],
+];
+$reviewUrl = fn(string $k, string $status = '') => 'sacrament-review.php?' . http_build_query(array_filter(['church' => $isSuper ? $churchId : '', 'sacrament' => $k, 'status' => $status]));
+
 $pageTitle = 'Sacrament Forms';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';
 ?>
-<main class="sx-page cat-page">
-    <?php back_button($dashboard, 'Back to dashboard'); ?>
-    <header class="page-heading">
-        <h1>Sacrament Forms</h1>
-        <?php if (!$isSuper): ?><p><?= e($church['church_name']) ?></p><?php endif; ?>
-    </header>
+<main class="sx-page cat-page ssx">
+    <?php admin_hero($dashboard, 'Back to dashboard', 'Sacraments · Forms', 'Sacrament Forms', 'The sacrament forms parishioners apply with, and how each one is set up for your parish.', (int)$churchId); ?>
     <?php if ($flash): ?><div class="alert success info-alert" role="status"><?= e($flash) ?></div><?php endif; ?>
 
     <?php if ($isSuper): ?>
@@ -121,66 +152,118 @@ include __DIR__ . '/includes/header.php';
         </form>
     <?php endif; ?>
 
-    <div class="ss-grid">
-        <?php foreach ($forms as $key => [$name, $icon]):
-            $row = $sched[$key] ?? null;
-            $until = $row['apply_until'] ?? null;
-            $pastDeadline = $until !== null && $until < date('Y-m-d');
-            // What parishioners actually see: the switch is off, or the last day to apply has passed -> closed.
-            $isOpen = ($row === null || (int)$row['is_open'] === 1) && !$pastDeadline;
-            [$stateText, $stateClass] = !$isOpen ? [$pastDeadline ? 'Closed · deadline passed' : 'Closed', 'is-closed']
-                : [$until ? 'Open until ' . sx_day($until) : 'Open', 'is-open'];
+    <!-- At a glance -->
+    <section class="ssx-stats" aria-label="Forms at a glance">
+        <div class="ssx-stat">
+            <span class="ssx-stat-ico is-green"><?= sx_icon('check', 18) ?></span>
+            <span><small>Taking applications</small><b><?= $openCount ?> <em>of <?= count($forms) ?> forms</em></b></span>
+        </div>
+        <div class="ssx-stat">
+            <span class="ssx-stat-ico is-amber"><?= sx_icon('clock', 18) ?></span>
+            <span><small>Closing within 14 days</small><b><?= $soonNames ? e(implode(', ', $soonNames)) : 'None' ?></b></span>
+        </div>
+        <a class="ssx-stat is-link" href="sacrament-review.php<?= $isSuper ? '?church=' . $churchId : '' ?>">
+            <span class="ssx-stat-ico is-purple"><?= sx_icon('file', 18) ?></span>
+            <span><small>Waiting for review</small><b><?= $waitingAll ?> <em><?= $waitingAll === 1 ? 'application' : 'applications' ?></em></b></span>
+            <span class="ssx-go" aria-hidden="true"><?= sx_icon('right', 16) ?></span>
+        </a>
+    </section>
+
+    <div class="ssx-grid">
+        <?php foreach ($forms as $key => [$name, $icon, $colour]):
+            $s = $state[$key]; $row = $s['row']; $until = $s['until'];
+            $n = $nums[$key] ?? ['waiting' => 0, 'approved' => 0, 'month' => 0];
             $fields = $noteFields[$key] ?? [];
+            [$pill, $pillCls] = !$s['open'] ? ['Closed', 'is-closed'] : ($s['soon'] ? ['Closing soon', 'is-soon'] : ['Open', 'is-open']);
+            $line = !$s['open']
+                ? ($s['past'] ? 'Closed since the deadline (' . sx_day($until) . ') passed.' : 'Parishioners see “Applications closed”.')
+                : ($until ? 'Parishioners can apply until ' . sx_day($until) . '.' : 'Parishioners can apply any time.');
         ?>
-            <section class="ss-card" id="<?= e($key) ?>">
-                <div class="ss-card-head">
-                    <span class="ss-ico"><?= sx_icon($icon, 22) ?></span>
-                    <h2><?= e($name) ?></h2>
-                    <span class="ss-state <?= $stateClass ?>"><?= e($stateText) ?></span>
+            <section class="ssx-card <?= $s['open'] ? '' : 'is-closed' ?>" id="<?= e($key) ?>" style="--sac: <?= e($colour) ?>">
+                <header class="ssx-head">
+                    <span class="ssx-ico"><?= sx_icon($icon, 22) ?></span>
+                    <div class="ssx-title">
+                        <h2><?= e($name) ?></h2>
+                        <p><?= e($line) ?></p>
+                    </div>
+                    <span class="ssx-pill <?= $pillCls ?>"><i></i><?= e($pill) ?></span>
+                </header>
+
+                <div class="ssx-nums">
+                    <a href="<?= e($reviewUrl($key)) ?>"><b><?= $n['waiting'] ?></b><span>Waiting</span></a>
+                    <a href="<?= e($reviewUrl($key, 'approved')) ?>"><b><?= $n['approved'] ?></b><span>Approved</span></a>
+                    <a href="<?= e($reviewUrl($key)) ?>"><b><?= $n['month'] ?></b><span>This month</span></a>
                 </div>
-                <form method="post" action="sacrament-schedule.php<?= $isSuper ? '?church=' . $churchId : '' ?>">
+
+                <form method="post" action="sacrament-schedule.php<?= $isSuper ? '?church=' . $churchId : '' ?>" class="ssx-form">
                     <input type="hidden" name="csrf" value="<?= e($_SESSION['csrf']) ?>">
                     <input type="hidden" name="sacrament" value="<?= e($key) ?>">
-                    <?php if ($fields): ?>
-                        <?php foreach ($fields as $col => $label): ?>
-                            <div class="pfield">
-                                <label for="<?= e($key . '_' . $col) ?>"><?= e($label) ?></label>
-                                <input type="text" id="<?= e($key . '_' . $col) ?>" name="<?= e($col) ?>" maxlength="<?= $col === 'line_brief' ? 200 : 150 ?>" value="<?= e((string)($row[$col] ?? '')) ?>"<?= $canEdit ? '' : ' disabled' ?> placeholder="Not set">
+
+                    <fieldset class="ssx-group">
+                        <legend>Applications</legend>
+                        <label class="ssx-switch">
+                            <input type="checkbox" name="is_open" value="1" data-open <?= $s['open'] ? 'checked' : '' ?><?= $canEdit ? '' : ' disabled' ?>>
+                            <span class="ssx-track" aria-hidden="true"><span></span></span>
+                            <span class="ssx-switch-t"><b>Accepting applications</b><small>Off: parishioners see &ldquo;Applications closed&rdquo; instead of the form.</small></span>
+                        </label>
+                        <div class="pfield ssx-until">
+                            <label for="<?= e($key) ?>_until">Close automatically on <span class="opt">(optional)</span></label>
+                            <input type="date" id="<?= e($key) ?>_until" name="apply_until" value="<?= e((string)$until) ?>" data-until<?= $canEdit ? '' : ' disabled' ?>>
+                            <small>The last day to apply. Leave empty to stay open until you switch it off.</small>
+                        </div>
+                        <?php if ($s['past']): ?><p class="ss-warn">The deadline (<?= e(sx_day($until)) ?>) has passed. Set a later date or switch applications on to reopen.</p><?php endif; ?>
+                    </fieldset>
+
+                    <fieldset class="ssx-group">
+                        <legend>Shown beside the form</legend>
+                        <?php if ($fields): ?>
+                            <div class="ssx-fields">
+                                <?php foreach ($fields as $col => $label): ?>
+                                    <div class="pfield<?= $col === 'line_brief' || count($fields) === 1 ? ' is-wide' : '' ?>">
+                                        <label for="<?= e($key . '_' . $col) ?>"><?= e($label) ?></label>
+                                        <input type="<?= $col === 'line_date' ? 'date' : 'text' ?>" id="<?= e($key . '_' . $col) ?>" name="<?= e($col) ?>" maxlength="<?= $col === 'line_brief' ? 200 : 150 ?>" value="<?= e((string)($row[$col] ?? '')) ?>"<?= $canEdit ? '' : ' disabled' ?>
+                                               placeholder="<?= e($examples[$col][$key] ?? $examples[$col]['default']) ?>">
+                                    </div>
+                                <?php endforeach; ?>
                             </div>
-                        <?php endforeach; ?>
-                    <?php else: ?>
-                        <p class="ss-nonote">This sacrament has no notes sidebar on its application form yet &mdash; only the open/closed state below applies to it.</p>
-                    <?php endif; ?>
-                    <div class="pfield ss-until">
-                        <label for="<?= e($key) ?>_until">Applications open until <span class="opt">(optional)</span></label>
-                        <input type="date" id="<?= e($key) ?>_until" name="apply_until" value="<?= e((string)$until) ?>" data-until<?= $canEdit ? '' : ' disabled' ?>>
-                        <span class="ss-hint">The last day parishioners can apply. After it the form closes by itself. Leave empty to keep it open until you turn it off.</span>
-                    </div>
-                    <label class="ss-toggle">
-                        <input type="checkbox" name="is_open" value="1" data-open <?= $isOpen ? 'checked' : '' ?><?= $canEdit ? '' : ' disabled' ?>>
-                        <span>Applications open</span>
-                    </label>
-                    <p class="ss-hint">Turn this off to close the form once the deadline has passed or the intake is full. Parishioners will see "Applications closed" instead of the form.</p>
-                    <?php if ($pastDeadline): ?><p class="ss-warn">The deadline (<?= e(sx_day($until)) ?>) has passed, so applications are closed. To reopen, set a later date or tick &ldquo;Applications open&rdquo;.</p><?php endif; ?>
-                    <?php if ($canEdit): ?><button type="submit" class="cat-tool">Save</button><?php endif; ?>
+                        <?php else: ?>
+                            <p class="ss-nonote">This form has no notes beside it.</p>
+                        <?php endif; ?>
+                    </fieldset>
+
+                    <footer class="ssx-foot">
+                        <a class="ssx-link" href="<?= e($reviewUrl($key)) ?>">View applications <?= sx_icon('right', 13) ?></a>
+                        <?php if ($canEdit): ?>
+                            <span class="ssx-dirty" data-dirty hidden>Unsaved changes</span>
+                            <button type="submit" class="ssx-save" data-save disabled><?= sx_icon('check', 15) ?> Save</button>
+                        <?php else: ?><span class="ssx-view">View only</span><?php endif; ?>
+                    </footer>
                 </form>
             </section>
         <?php endforeach; ?>
     </div>
 </main>
 <script>
-// Keep "Applications open" and "Applications open until" in agreement while editing:
-// a date from today on ticks the box, a past date unticks it, and ticking the box while the date has passed clears that date.
-document.querySelectorAll('.ss-card form').forEach(function (form) {
+// Keep "Accepting applications" and "Close automatically on" in agreement while editing:
+// a date from today on switches it on, a past date switches it off, and switching on while the date has passed clears that date.
+// The Save button lights up only when something in that card changed.
+document.querySelectorAll('.ssx-form').forEach(function (form) {
     var date = form.querySelector('[data-until]'), box = form.querySelector('[data-open]');
+    var save = form.querySelector('[data-save]'), dirty = form.querySelector('[data-dirty]');
     if (!date || !box || box.disabled) return;
     var t = new Date(), today = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
-    date.addEventListener('change', function () {
-        if (date.value) box.checked = date.value >= today;
-    });
-    box.addEventListener('change', function () {
-        if (box.checked && date.value && date.value < today) date.value = '';
-    });
+    function snap() { return Array.prototype.map.call(form.elements, function (el) { return el.name + '=' + (el.type === 'checkbox' ? el.checked : el.value); }).join('&'); }
+    var start = snap();
+    function check() { var changed = snap() !== start; save.disabled = !changed; dirty.hidden = !changed; form.closest('.ssx-card').classList.toggle('is-dirty', changed); }
+    date.addEventListener('change', function () { if (date.value) box.checked = date.value >= today; check(); });
+    box.addEventListener('change', function () { if (box.checked && date.value && date.value < today) date.value = ''; check(); });
+    form.addEventListener('input', check);
+    form.addEventListener('change', check);
 });
+// Leaving with unsaved changes: ask first.
+window.addEventListener('beforeunload', function (e) {
+    if (document.querySelector('.ssx-card.is-dirty') && !window.__ssxSaving) { e.preventDefault(); e.returnValue = ''; }
+});
+document.querySelectorAll('.ssx-form').forEach(function (f) { f.addEventListener('submit', function () { window.__ssxSaving = true; }); });
 </script>
 <?php include __DIR__ . '/includes/footer.php'; ?>

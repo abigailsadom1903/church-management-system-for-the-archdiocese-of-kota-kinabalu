@@ -57,6 +57,6 @@ function send_due_event_reminders(PDO $pdo): int
         }
         return $sent;
     } catch (PDOException $ex) {
-        return 0;   // column not added yet (database/event_reminders.sql)
+        return 0;
     }
 }
