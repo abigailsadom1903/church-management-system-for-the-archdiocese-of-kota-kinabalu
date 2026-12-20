@@ -199,7 +199,6 @@ if ($view === 'calendar') {
     $split($otherEvents, $otherUpcoming, $otherPast);
 }
 
-$dayList = $day ? ($byDate[$day] ?? []) : [];
 $prevMonth = date('Y-m', strtotime($monthStart . ' -1 month'));
 $nextMonth = date('Y-m', strtotime($monthStart . ' +1 month'));
 $churchLabel = $churchId > 0 ? $byId[$churchId]['church_name'] : 'All churches';

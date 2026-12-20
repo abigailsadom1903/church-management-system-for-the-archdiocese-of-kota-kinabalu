@@ -34,7 +34,6 @@ if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !event_occurrences($ev, $date
 }
 $isPast = $date < $today;
 $oneOff = !$ev['repeat_weekly'];
-$canRegister = $ev['registration_required'] && $oneOff && !$isPast;
 $isFull = $ev['capacity'] !== null && (int)$ev['people'] >= (int)$ev['capacity'];   // capacity counts PEOPLE, not sign-ups
 $acc = ev_access($pdo, $ev);
 $canManage = ev_can($acc, 'event.edit');

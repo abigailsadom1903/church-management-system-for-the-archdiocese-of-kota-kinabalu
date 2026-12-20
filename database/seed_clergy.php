@@ -3,7 +3,6 @@
 //   https://www.catholicadkk.org/clergy/
 // Run once from the project folder:   php database/seed_clergy.php      (safe to run again)
 //
-//  * Adds the detail columns to church_priests if they are missing (same as database/church_priests.sql).
 //  * Every priest already listed under a church is matched by name and gets their date of birth, ordination date,
 //    contact details and photo. Only EMPTY fields are filled; names, titles and photos already saved are kept.
 //  * The photos are bundled in assets/images/priests/ (one file per priest, shared by every church they serve).
@@ -125,11 +124,6 @@ function clergy_key(string $name): string
     $skip = ['rev', 'fr', 'msgr', 'friar', 'most', 'very', 'abp', 'emeritus', 'dr', 'ofm'];
     $words = preg_split('/\s+/', trim(preg_replace('/[^a-z\s]/', '', strtolower($name))));
     return implode(' ', array_filter($words, fn($w) => $w !== '' && !in_array($w, $skip, true)));
-}
-
-$have = array_column($pdo->query('SHOW COLUMNS FROM church_priests')->fetchAll(), 'Field');
-foreach (['priest_dob' => 'DATE NULL AFTER priest_photo', 'priest_ordained' => 'DATE NULL AFTER priest_dob', 'priest_details' => 'TEXT NULL AFTER priest_ordained'] as $col => $def) {
-    if (!in_array($col, $have, true)) $pdo->exec("ALTER TABLE church_priests ADD COLUMN $col $def");
 }
 
 $byKey = [];

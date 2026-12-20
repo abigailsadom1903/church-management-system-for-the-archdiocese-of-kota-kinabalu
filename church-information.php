@@ -471,7 +471,7 @@ if ($c) {
         foreach ($st as $g) {
             if (preg_match('/^[\w.-]+$/', $g['photo_file']) && is_file(__DIR__ . '/uploads/church_gallery/' . $g['photo_file'])) $gallery[] = $g;
         }
-    } catch (Throwable $ex) { /* church_gallery.sql not run yet */ }
+    } catch (Throwable $ex) { /* no gallery to show */ }
 }
 
 $pageTitle = $c ? $c['church_name'] . ' - Church Information' : 'Church Information';

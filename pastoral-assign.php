@@ -70,7 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $priestId = (int)($_POST['priest_id'] ?? 0);
         [$ok, $msg] = pa_assign_request($pdo, $req, $priestId, $s, $s + $len * 60, $adminId);
         if ($ok && !empty($_POST['whatsapp']) && pw_priest_number($pdo, $priestId)) {
-            [$sent, $url] = pw_prepare($pdo, pa_request_booking($pdo, $id), $req, $place, $adminId);
+            [$sent, $url] = pw_prepare($pdo, pa_request_booking($pdo, $id), $req, $place);
             if ($sent) $go(true, $msg . ' Press Send in WhatsApp.', $url);
             $_SESSION['assign_error'] = 'Not sent on WhatsApp yet. ' . $url;   // the booking itself is saved
         }
@@ -78,14 +78,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($action === 'wa_send') {
         // A fresh answer link, then into the office's own WhatsApp with the message written (includes/priest_whatsapp.php)
-        [$ok, $url] = $booking ? pw_prepare($pdo, $booking, $req, $place, $adminId) : [false, 'There is no booking to send.'];
+        [$ok, $url] = $booking ? pw_prepare($pdo, $booking, $req, $place) : [false, 'There is no booking to send.'];
         if (!$ok) $go(false, $url);
         $go(true, 'WhatsApp opened with a new message. Press Send there.', $url);
     }
     if (in_array($action, ['whatsapp_accept', 'whatsapp_decline', 'complete'], true)) {
         $a = $booking ? pa_find($pdo, (int)$booking['assignment_id']) : null;
         if (!$a || (int)$a['church_id'] !== $churchId) $go(false, 'There is no assignment to update.');
-        if ($action === 'complete') [$ok, $msg] = pa_complete($pdo, $a, 'admin', $adminId);
+        if ($action === 'complete') [$ok, $msg] = pa_complete($pdo, $a);
         else [$ok, $msg] = pa_record_whatsapp($pdo, $a, $action === 'whatsapp_accept' ? 'accept' : 'decline', $adminId, (string)($_POST['note'] ?? ''));
         if ($ok && $action === 'whatsapp_decline') $msg = 'The priest was taken off this visit. Choose another priest.';
         $go($ok, $msg);

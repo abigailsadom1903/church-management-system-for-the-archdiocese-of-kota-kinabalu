@@ -44,18 +44,15 @@ $blessing = fn(array $pt, string $at, string $owner = 'Olivia Owner') => $reques
 $sick = fn(string $at, string $patient) => $request('sick_visit', ['patient_name' => $patient, 'communion' => 'yes', 'location' => 'Hospital A, Ward 3', 'location_geo' => $H[0] . ',' . $H[1], 'visit_at' => $at, 'contact_name' => 'Sam Son', 'contact_phone' => '0199999999', 'relationship' => 'Son']);
 $reqHB   = $blessing($R, $day(0, date('H:00', strtotime('+2 hour'))), 'Henry Homeowner');
 $reqS1   = $sick($day(1, '15:00'), 'Patricia Patient');
-$reqS2   = $sick($day(1, '15:00'), 'Peter Patient');
 $reqFun  = $request('funeral_assistance', ['deceased_name' => 'Late Larry', 'date_of_death' => date('Y-m-d'), 'funeral_at' => $day(2, '09:00'), 'venue' => 'Family home', 'venue_geo' => $R[0] . ',' . $R[1], 'contact_name' => 'Fiona', 'contact_phone' => '0111111111', 'relationship' => 'Daughter']);
 $reqHB2  = $blessing($R, $day(2, '10:00'));
 $reqHB3  = $blessing($P2, $day(3, '09:00'));
-$reqHB4  = $blessing([$P2[0] + 0.0009, $P2[1]], $day(3, '11:00'));
 $reqS3   = $sick($day(0, '10:00'), 'Rita Today');
 $reqS4   = $sick($day(0, '10:00'), 'Ron Yesterday');
 $reqOfB  = (function () use ($pdo, $TB, $uR) {   // a request of the other parish
     $pdo->prepare("INSERT INTO pastoral_requests (user_id, church_id, service, details, status) VALUES (?, ?, 'house_blessing', '{}', 'submitted')")->execute([$uR, $TB]);
     return (int)$pdo->lastInsertId();
 })();
-$get = fn(int $req) => $pdo->query('SELECT * FROM pastoral_requests WHERE request_id = ' . $req)->fetch();
 $byName = fn(array $cands, int $pid) => current(array_filter($cands, fn($c) => $c['priest_id'] === $pid)) ?: null;
 
 // ---- Sign in ------------------------------------------------------------------------------------------------

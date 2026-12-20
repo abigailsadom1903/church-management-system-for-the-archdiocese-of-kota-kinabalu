@@ -339,7 +339,7 @@ function pa_record_leave(PDO $pdo, array $priest, int $s, int $e, string $reason
 }
 
 /** A booking is done. Only a confirmed one that has started. */
-function pa_complete(PDO $pdo, array $a, string $actorType, int $actorId): array
+function pa_complete(PDO $pdo, array $a): array
 {
     if ($a['status'] !== 'accepted') return [false, 'Only a confirmed assignment can be completed.'];
     if (strtotime($a['starts_at']) > time()) return [false, 'This assignment has not started yet.'];

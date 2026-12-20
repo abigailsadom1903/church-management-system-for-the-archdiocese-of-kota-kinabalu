@@ -47,7 +47,6 @@ if ($role === 'church_admin' && $forId) {
     $userId = (int)$_SESSION['user_id'];
 }
 $backTo = $onBehalf ? 'sacrament-review.php' : 'sacraments.php';
-$forQ = $onBehalf ? '&for=' . $userId : '';
 $stmt = $pdo->prepare('SELECT church_id FROM user WHERE user_id = ?');
 $stmt->execute([$userId]);
 $churchId = (int)$stmt->fetchColumn();   // the home parish: never taken from the form

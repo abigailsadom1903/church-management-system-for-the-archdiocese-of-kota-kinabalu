@@ -91,7 +91,6 @@ if ($isPost) {
     };
     if (!hash_equals($_SESSION['csrf'], $_POST['csrf'] ?? '')) $fail('Your session expired. Please try again.');
     $sid = (int)($_POST['session_id'] ?? 0);
-    $time = fn(string $k) => preg_match('/^\d{2}:\d{2}$/', (string)($_POST[$k] ?? '')) ? $_POST[$k] . ':00' : null;
 
     switch ($action) {
         case 'session_add':
@@ -518,7 +517,7 @@ $pctBar = fn(int $pct) => '<span class="ctx-meter" aria-hidden="true"><i style="
                         <table class="ctx-table">
                             <thead><tr><th>Date</th><th>Topic</th><th class="num">Present</th><th class="num">Absent</th><th class="num">Excused</th><th>Turnout</th></tr></thead>
                             <tbody>
-                            <?php foreach ($perDate as $d => $c): $cp = (int)($c['present'] ?? 0); $ca = (int)($c['absent'] ?? 0); $cx = (int)($c['excused'] ?? 0); $sum = max(1, $cp + $ca + $cx); ?>
+                            <?php foreach ($perDate as $d => $c): $cp = (int)($c['present'] ?? 0); $ca = (int)($c['absent'] ?? 0); $cx = (int)($c['excused'] ?? 0); ?>
                                 <tr>
                                     <td data-label="Date"><b><?= e(date('D, j M Y', strtotime($d))) ?></b></td>
                                     <td data-label="Topic"><?= isset($byDate[$d]) ? e((string)$byDate[$d]['topic'] ?: 'Class session') : '<span class="muted">No session record</span>' ?></td>

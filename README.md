@@ -33,7 +33,6 @@ These modules exist in the repository. Their test status is recorded in the Test
 - Catechesis: programmes, enrolment, lesson materials, attendance
 - Catechesis teachers: per-programme teacher assignment, class dates from the programme schedule, attendance (present / absent / excused) taken manually, by scanning a student's QR, by participants scanning a session QR, or per partner for couples; progress, history and an audit trail of corrections
 - Priest assignments for pastoral requests (house blessing, sick visit, funeral, counselling): leave, overlapping bookings and distance are checked on the server; accept or decline by the priest, or a WhatsApp reply recorded by the admin; "Needs Reassignment" when a priest declines or records leave; requesters see their status and confirmed time
-- Intelligent Church Assistant for Church Admins: questions such as "Who is the nearest priest who can do this house blessing now?" are read by AI, checked by the same server-side scheduling, and explained by AI. No coordinates, addresses, names or notes are sent to the AI, and it works without the AI provider (`includes/priest_ai.php`)
 - Sacrament information and deadlines; pastoral services; Mass times
 - Church directory and church details
 - Events, registrations and reminders

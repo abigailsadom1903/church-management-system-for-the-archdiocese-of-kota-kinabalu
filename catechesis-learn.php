@@ -78,7 +78,6 @@ $idx = $current ? array_search((int)$current['lesson_id'], array_map('intval', a
 $prev = $idx !== false && $idx > 0 ? $lessons[$idx - 1] : null;
 $next = $idx !== false && $idx < count($lessons) - 1 ? $lessons[$idx + 1] : null;
 
-$progName = $program['title'] . ($program['term_label'] ? ' ' . $program['term_label'] : '');
 $pageTitle = $current ? $current['title'] . ' - ' . $program['title'] : $program['title'] . ' Lessons';
 $activeNav = 'services';
 include __DIR__ . '/includes/header.php';

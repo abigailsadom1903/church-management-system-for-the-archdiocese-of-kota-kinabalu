@@ -40,7 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     [$ok, $msg] = match ($action) {
         'accept'         => pa_priest_respond($pdo, $a, $me, 'accept'),
         'decline'        => pa_priest_respond($pdo, $a, $me, 'decline', (string)($_POST['note'] ?? '')),
-        'complete'       => pa_complete($pdo, $a, 'user', (int)$_SESSION['user_id']),
+        'complete'       => pa_complete($pdo, $a),
         default          => [false, 'Unknown action.'],
     };
     $go($ok, $msg, $anchor);

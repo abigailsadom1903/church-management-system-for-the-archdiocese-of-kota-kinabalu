@@ -127,12 +127,6 @@ function assistant_topics(string $msg): array
     return array_values(array_diff($topics, $drop));
 }
 
-/** A reply: text (with **bold** markers), links to the right pages, and quick-reply chips. */
-function assistant_answer(string $text, array $links = []): array
-{
-    return ['text' => $text, 'links' => $links];
-}
-
 /** Strip punctuation, collapse whitespace, lowercase — for comparing a message against a church name. */
 function assistant_norm(string $s): string
 {

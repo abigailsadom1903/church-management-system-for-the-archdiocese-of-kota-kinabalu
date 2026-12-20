@@ -28,7 +28,6 @@ if (!can_manage_church($pdo, $churchId)) {
     header('Location: ' . $dashboard);
     exit;
 }
-$church = $byId[$churchId];
 
 // Only sacraments with their own application form (Confession is booked from a calendar and has its own slot manager).
 $forms = array_filter(SACRAMENTS, fn(array $s, string $k) => $k !== 'confession', ARRAY_FILTER_USE_BOTH);

@@ -212,20 +212,6 @@ function an_delta(float $cur, float $prev, int $months): string
     return '<span class="an-delta ' . ($up ? 'is-up' : 'is-down') . '">' . dash_icon($up ? 'trend-up' : 'trend-down', 14) . ' ' . ($up ? '+' : '') . $pct . '%' . $vs . '</span>';
 }
 
-function an_kpi(string $icon, string $value, string $label, string $sub): void
-{
-    ?>
-    <div class="stat an-kpi">
-        <span class="stat-ico"><?= dash_icon($icon, 22) ?></span>
-        <div>
-            <span class="stat-label"><?= e($label) ?></span>
-            <span class="stat-num"><?= e($value) ?></span>
-            <?= $sub ?>
-        </div>
-    </div>
-    <?php
-}
-
 /** "RM 1,240" for the tiles (whole ringgit). */
 function an_rm(float $v): string
 {
@@ -349,18 +335,6 @@ function an_stack(array $segs, string $title): void
     <?php
 }
 
-/** Round print button, like the one report_tools() shows (the page prints as it is, charts included). */
-function an_print_button(): void
-{
-    ?>
-    <span class="rpt-tools no-print">
-        <button type="button" class="sr-print" onclick="window.print()" aria-label="Print this page" title="Print">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
-        </button>
-    </span>
-    <?php
-}
-
 /** The period / church filter row. $churches = [id => name] for the Super Admin, [] for a Church Admin. */
 function an_filters(int $months, array $churches = [], int $churchId = 0): void
 {
@@ -392,120 +366,6 @@ function an_filters(int $months, array $churches = [], int $churchId = 0): void
         var form = document.currentScript.previousElementSibling;
         form.querySelector('button').hidden = true;   // with scripts on, picking an option applies it straight away
         form.querySelectorAll('select').forEach(function (s) { s.addEventListener('change', function () { form.submit(); }); });
-    })();
-    </script>
-    <?php
-}
-
-/** The analytics page body. $base is the path back to the site root, for links to the management pages. */
-function an_render(array $d, string $base = '../'): void
-{
-    $months = $d['months'];
-    $since = $d['start']->format('j M Y');
-    $m = $d['members'];
-    $giving = (float)($d['donations']['cur'] ?? 0) + (float)($d['collections']['cur'] ?? 0);
-    $givingPrev = (float)($d['donations']['prev'] ?? 0) + (float)($d['collections']['prev'] ?? 0);
-    $cat = $d['catechesis'];
-    ?>
-    <p class="an-period">Showing <?= e(strtolower(AN_RANGES[$months])) ?>, from <?= e($since) ?> to today.</p>
-
-    <div class="stat-grid an-kpis">
-        <?php
-        an_kpi('users', number_format((float)($m['total'] ?? 0)), 'Parishioners', '<span class="an-sub">' . number_format((float)($m['cur'] ?? 0)) . ' new in this period</span>' . an_delta((float)($m['cur'] ?? 0), (float)($m['prev'] ?? 0), $months));
-        an_kpi('bank', an_rm($giving), 'Total giving', '<span class="an-sub">Donations and weekly collections</span>' . an_delta($giving, $givingPrev, $months));
-        an_kpi('droplet', number_format((float)($d['sacraments']['cur'] ?? 0)), 'Sacrament applications', an_delta((float)($d['sacraments']['cur'] ?? 0), (float)($d['sacraments']['prev'] ?? 0), $months));
-        an_kpi('hand', number_format((float)($d['pastoral']['cur'] ?? 0)), 'Pastoral care requests', an_delta((float)($d['pastoral']['cur'] ?? 0), (float)($d['pastoral']['prev'] ?? 0), $months));
-        an_kpi('calendar', number_format((float)($d['events']['cur'] ?? 0)), 'People registered for events', '<span class="an-sub">' . $d['events_upcoming'] . ' upcoming or repeating event' . ($d['events_upcoming'] === 1 ? '' : 's') . '</span>' . an_delta((float)($d['events']['cur'] ?? 0), (float)($d['events']['prev'] ?? 0), $months));
-        an_kpi('cap', number_format((float)($cat['active'] ?? 0)), 'Active catechesis students', '<span class="an-sub">' . ($d['attendance_rate'] === null ? 'No attendance marked in this period' : $d['attendance_rate'] . '% attendance in this period') . '</span>');
-        ?>
-    </div>
-
-    <div class="an-grid">
-        <section class="panel">
-            <div class="panel-head"><h2>New parishioners <span class="panel-sub">per month</span></h2></div>
-            <?php an_columns($d['members_monthly'], false, 'New parishioners'); ?>
-        </section>
-        <section class="panel">
-            <div class="panel-head"><h2>Parishioners by age <span class="panel-sub">all registered</span></h2></div>
-            <?php an_bars($d['ages'], false, 'No parishioners have registered yet.'); ?>
-            <p class="an-foot"><?= number_format((float)($m['verified'] ?? 0)) ?> of <?= number_format((float)($m['total'] ?? 0)) ?> accounts have a verified email address.</p>
-        </section>
-
-        <section class="panel">
-            <div class="panel-head">
-                <h2>Online donations <span class="panel-sub">approved, per month</span></h2>
-                <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>donation-manage.php">Manage &rarr;</a></div>
-            </div>
-            <?php an_columns($d['donations_monthly'], true, 'Approved online donations'); ?>
-            <p class="an-foot"><?= rm((float)($d['donations']['cur'] ?? 0)) ?> from <?= (int)($d['donations']['donors'] ?? 0) ?> donor<?= (int)($d['donations']['donors'] ?? 0) === 1 ? '' : 's' ?> in this period.</p>
-        </section>
-        <section class="panel">
-            <div class="panel-head">
-                <h2>Weekly collections <span class="panel-sub">per month</span></h2>
-                <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>collection-manage.php">Manage &rarr;</a></div>
-            </div>
-            <?php an_columns($d['collections_monthly'], true, 'Weekly collections'); ?>
-            <p class="an-foot"><?= rm((float)($d['collections']['cur'] ?? 0)) ?> collected in this period.</p>
-        </section>
-
-        <section class="panel">
-            <div class="panel-head"><h2>Donations by purpose <span class="panel-sub">approved</span></h2></div>
-            <?php an_bars($d['donation_purposes'], true, 'No approved donations in this period.'); ?>
-            <?php an_stack($d['donation_status'], 'Donations received, by status'); ?>
-        </section>
-        <section class="panel">
-            <div class="panel-head">
-                <h2>Sacrament applications <span class="panel-sub">by sacrament</span></h2>
-                <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>sacrament-review.php">Review &rarr;</a></div>
-            </div>
-            <?php an_bars($d['sacrament_types'], false, 'No applications in this period.'); ?>
-            <?php an_stack($d['sacrament_status'], 'Applications, by status'); ?>
-        </section>
-
-        <section class="panel">
-            <div class="panel-head">
-                <h2>Pastoral care requests <span class="panel-sub">by service</span></h2>
-                <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>pastoral-manage.php">Review &rarr;</a></div>
-            </div>
-            <?php an_bars($d['pastoral_services'], false, 'No requests in this period.'); ?>
-            <?php an_stack($d['pastoral_status'], 'Requests, by status'); ?>
-        </section>
-        <section class="panel">
-            <div class="panel-head"><h2>Most popular events <span class="panel-sub">people registered</span></h2></div>
-            <?php an_bars($d['top_events'], false, 'Nobody registered for an event in this period.'); ?>
-        </section>
-
-        <section class="panel an-wide">
-            <div class="panel-head">
-                <h2>Catechesis programmes <span class="panel-sub">active students</span></h2>
-                <div class="panel-tools no-print"><a class="panel-link" href="<?= e($base) ?>catechesis-manage.php">Manage &rarr;</a></div>
-            </div>
-            <?php an_bars($d['programs'], false, 'No catechesis programmes yet.'); ?>
-        </section>
-    </div>
-
-    <?php an_churches_table($d); ?>
-
-    <script>
-    (function () {
-        // One tooltip per column chart: shows the month and exact value on hover or keyboard focus.
-        document.querySelectorAll('.an-chart').forEach(function (fig) {
-            var tip = fig.querySelector('.an-tip');
-            fig.querySelectorAll('.an-col').forEach(function (g) {
-                function show() {
-                    var fb = fig.getBoundingClientRect();
-                    var r = (g.querySelector('path') || g.querySelector('.an-hit')).getBoundingClientRect();
-                    tip.textContent = g.dataset.tip;
-                    tip.hidden = false;
-                    var left = r.left - fb.left + r.width / 2 - tip.offsetWidth / 2;
-                    tip.style.left = Math.max(0, Math.min(left, fig.clientWidth - tip.offsetWidth)) + 'px';
-                    tip.style.top = Math.max(0, r.top - fb.top - tip.offsetHeight - 8) + 'px';
-                }
-                ['mouseenter', 'focus'].forEach(function (t) { g.addEventListener(t, show); });
-                ['mouseleave', 'blur'].forEach(function (t) { g.addEventListener(t, function () { tip.hidden = true; }); });
-            });
-        });
-
     })();
     </script>
     <?php

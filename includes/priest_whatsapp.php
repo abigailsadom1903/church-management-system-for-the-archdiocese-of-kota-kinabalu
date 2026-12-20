@@ -127,7 +127,7 @@ function pw_tunnel_start(string $path): ?string
  * Makes a fresh answer link for a booking (the old one stops working) and returns the wa.me address with the message,
  * or [false, reason]. $req: the pastoral request row (with church_name), $placeText: where to go, in words.
  */
-function pw_prepare(PDO $pdo, array $booking, array $req, string $placeText, int $adminId): array
+function pw_prepare(PDO $pdo, array $booking, array $req, string $placeText): array
 {
     if (!in_array($booking['status'], ['proposed', 'accepted'], true)) return [false, 'This booking is not waiting for the priest.'];
     $num = pw_priest_number($pdo, (int)$booking['priest_id']);
