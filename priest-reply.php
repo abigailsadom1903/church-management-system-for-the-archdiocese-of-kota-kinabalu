@@ -5,7 +5,7 @@
 session_start();
 require __DIR__ . '/config/db.php';
 require __DIR__ . '/includes/event_helpers.php';
-require __DIR__ . '/includes/priest_whatsapp.php';
+require __DIR__ . '/includes/priest_page.php';
 
 function e(?string $s): string { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 
@@ -31,6 +31,14 @@ if ($a && $_SERVER['REQUEST_METHOD'] === 'POST') {
 $details = $a ? (json_decode((string)$a['details'], true) ?: []) : [];
 $placeField = $a ? (PA_SERVICES[$a['req_service']][2] ?? null) : null;
 $place = $placeField ? (string)($details[$placeField] ?? '') : ($a ? 'The church office' : '');
+
+// Their own page (timetable and leave), for the priest this booking is for.
+$ownPage = null;
+if ($a) {
+    $st = $pdo->prepare('SELECT * FROM church_priests WHERE priest_id = ?');
+    $st->execute([(int)$a['priest_id']]);
+    if (($p = $st->fetch()) && pw_number($p['priest_whatsapp'])) $ownPage = 'priest-page.php?k=' . pp_token($p);
+}
 
 $pageTitle = 'Your answer';
 $activeNav = '';
@@ -75,6 +83,7 @@ include __DIR__ . '/includes/header.php';
                 <?php endif; ?>
             <?php endif; ?>
         </section>
+        <?php if ($ownPage): ?><a class="prx-own" href="<?= e($ownPage) ?>"><?= ev_icon('calendar', 20) ?> My timetable and leave</a><?php endif; ?>
         <p class="prx-foot">Only you received this link. You can close this page after answering.</p>
     <?php endif; ?>
 </main>

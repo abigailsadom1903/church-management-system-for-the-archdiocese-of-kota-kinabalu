@@ -37,7 +37,7 @@ $adminPages = ['churchadmin/dashboard.php', 'announcements.php', "announcement-f
     'pastoral-schedule.php', 'pastoral-timetable.php', 'priests-manage.php', 'sacrament-review.php', 'sacrament-schedule.php', 'admin-ai.php', 'church-information.php', 'events.php'];
 if ($announcement) $adminPages[] = "announcement-form.php?id=$announcement";
 if ($donation) { $adminPages[] = "donation-review.php?id=$donation"; $adminPages[] = "donation-email-preview.php?id=$donation"; }
-if ($request) $adminPages[] = "pastoral-assign.php?request=$request";
+if ($request) $adminPages[] = "pastoral-assign.php?id=$request";
 if ($app) $adminPages[] = "sacrament-review.php?id=$app";
 $superPages = ['superadmin/dashboard.php', 'superadmin/statistics.php', 'superadmin/about.php', 'superadmin/admins.php', 'donation-report.php', 'donation-report.php?tab=summary',
     'report-all.php', 'catechesis-manage.php', 'donation-manage.php', 'announcements.php', 'church-information.php'];

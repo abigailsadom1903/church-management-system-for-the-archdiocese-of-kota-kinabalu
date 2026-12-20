@@ -80,11 +80,11 @@ check(!$a['available'] && str_starts_with($a['reason'], 'On leave'), 'Father A i
 check($b['available'] && $b['distance_m'] === null && $b['loc'] === 'none', 'Father B is available; with no confirmed booking nearby his distance is unknown');
 check(pa_suggest($cands)['priest_id'] === $B, 'Father B is the suggestion (the first available priest)');
 $page = http('adminA', "pastoral-assign.php?id=$reqHB&date=" . date('Y-m-d', $s + 300) . '&start=' . date('H:i', $s + 300))['body'];
-check(str_contains($page, 'ZZTEST Fr B <span class="pax-best">Best choice</span>'), 'The assignment screen marks Father B as Suggested');
+check((bool)preg_match('/<option value="' . $B . '"[^>]*selected>ZZTEST Fr B</', $page), 'The assignment card has Father B already chosen');
+check((bool)preg_match('/<option disabled>ZZTEST Fr A · On leave/', $page), 'Father A is listed as not free (on leave) and cannot be chosen');
 
 section('4. A priest whose distance is unknown can still be chosen manually');
 check($c['available'] && $c['distance_m'] === null, 'Father C is available with an unknown distance');
-check(pa_loc_text($c) === 'Distance unknown (no confirmed booking nearby)' && str_contains($page, 'Distance unknown (no confirmed booking nearby)'), 'Shown as "Distance unknown (no confirmed booking nearby)"');
 $assign($reqHB, $C, $s + 300, 60);
 check(($bk = $booking($reqHB)) && (int)$bk['priest_id'] === $C && $bk['status'] === 'proposed', 'Admin selects Father C manually: assigned, awaiting his reply');
 $assign($reqHB2, $A, strtotime($day(0, '23:00')), 30);
@@ -187,7 +187,7 @@ $book = function (int $req, string $from, string $to, string $status) use ($pdo,
 $today = $book($reqS3, 'NOW() - INTERVAL 10 MINUTE', 'NOW() + INTERVAL 20 MINUTE', 'accepted');
 $past = $book($reqS4, 'NOW() - INTERVAL 1 DAY', 'NOW() - INTERVAL 23 HOUR', 'completed');
 $tA = csrf_of(http('adminA', 'priests-manage.php')['body']) ?: $tA;
-http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'add_leave', 'priest_id' => $B, 'from' => date('Y-m-d\TH:i', strtotime('-2 day')), 'to' => date('Y-m-d\TH:i', strtotime('+3 day')), 'reason' => 'Sick leave']);
+http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'add_leave', 'priest_id' => $B, 'from' => date('Y-m-d', strtotime('-2 day')), 'to' => date('Y-m-d', strtotime('+3 day')), 'reason' => 'Sick leave']);
 $statusOf = fn(int $id) => one($pdo, 'SELECT CONCAT(status, ":", COALESCE(flag_reason, "")) FROM priest_assignments WHERE assignment_id = ?', [$id]);
 check($statusOf($today) === 'needs_reassignment:leave' && $statusOf((int)$sb['assignment_id']) === 'needs_reassignment:leave' && $statusOf((int)$fb['assignment_id']) === 'needs_reassignment:leave', 'Leave flags today\'s visit, tomorrow\'s visit and the funeral: "Needs Reassignment"');
 check($statusOf($past) === 'completed:', 'Yesterday\'s completed booking is untouched');
@@ -200,5 +200,139 @@ check((int)$booking($reqS3)['priest_id'] === $B, 'Moving today\'s visit onto a t
 $assign($reqS1, $D, $rs, 30);
 check((int)$booking($reqS1)['priest_id'] === $D && $booking($reqS1)['status'] === 'proposed', 'Tomorrow\'s visit is reassigned to Father D');
 check(str_contains(http('req', "pastoral-status.php?id=$reqS1")['body'], 'Being confirmed'), 'Its requester sees it being confirmed again');
+
+// =====================================================================================================
+section('8. The one-card assignment: Assign & WhatsApp, Confirm, Change Priest');
+require_once __DIR__ . '/../includes/priest_whatsapp.php';
+$pdo->prepare("UPDATE church_priests SET priest_whatsapp = '60123456789' WHERE priest_id = ?")->execute([$C]);
+$reqC = $sick($day(5, '10:00'), 'Carl Card');
+$send = fn(array $f) => js(http('adminA', "pastoral-assign.php?id=$reqC", $f + ['csrf' => $tA, 'ajax' => '1']));
+$card = fn(string $q = '', string $who = 'adminA') => http($who, "pastoral-assign.php?id=$reqC$q")['body'];
+$page = $card();
+check(str_contains($page, 'Pending Assignment') && str_contains($page, 'Assigned Priest') && str_contains($page, '10:00 – 10:30 AM') && $noWarn($page), 'A new request shows "Pending Assignment", its time and the priest list');
+check(str_contains(http('adminA', 'pastoral-manage.php')['body'], 'class="pm-assign" href="pastoral-assign.php?id=' . $reqC . '"'), 'The request list has an Assign button for it');
+$f = ['action' => 'assign', 'whatsapp' => '1', 'date' => substr($day(5, ''), 0, 10), 'start' => '10:00', 'minutes' => 30];
+$r = $send(['priest_id' => $Z] + $f);
+check(($r['ok'] ?? null) === false && !$booking($reqC), 'A priest of another parish is refused');
+// On the office PC the link must be the Cloudflare one, never localhost. (A test server never starts a real link.)
+$_SERVER['SCRIPT_NAME'] = '/church-management-system/pastoral-assign.php';   // as on the website (this runs on the command line)
+$realTunnel = pw_public_root();
+if (!$realTunnel) {
+    if (parse_url($GLOBALS['ZZ_BASE'], PHP_URL_PORT)) {   // not on Apache: there the link would really be started
+        $r = $send(['priest_id' => $C] + $f);
+        check(($r['ok'] ?? false) && $r['url'] === null && $booking($reqC)['status'] === 'proposed' && $booking($reqC)['reply_token'] === null && str_contains($card(), 'could not be started'),
+            'No link possible: the booking is saved, no localhost link is sent, and the card says why');
+    }
+    $fake = proc_open([PHP_BINARY, '-S', 'localhost:20245', __DIR__ . '/fake_tunnel.php'], [['file', 'NUL', 'r'], ['file', 'NUL', 'w'], ['file', 'NUL', 'w']], $pipes);
+    register_shutdown_function(fn() => proc_terminate($fake));
+    for ($i = 0; $i < 20 && !pw_public_root(); $i++) usleep(200000);
+}
+$r = $send(['priest_id' => $C] + $f);
+parse_str((string)parse_url($r['url'] ?? '', PHP_URL_QUERY), $wa);
+$tok1 = preg_match('/priest-reply\.php\?t=([a-f0-9]{48})/', $wa['text'] ?? '', $m) ? $m[1] : '';
+check(($r['ok'] ?? false) && str_starts_with((string)$r['url'], 'https://wa.me/60123456789?') && $tok1 !== '' && $booking($reqC)['status'] === 'proposed', 'Assign & WhatsApp saves the booking and gives the WhatsApp message with the answer link');
+check(str_contains($wa['text'] ?? '', "Please tap to answer Yes or No:\nhttps://") && str_contains($wa['text'], '.trycloudflare.com/') && !preg_match('/localhost|127\.0\.0\.1/', $wa['text']), 'The link in the message is the Cloudflare one, not localhost');
+check(str_starts_with($wa['text'], "Dear ZZTEST Fr C,\n\nThe parish office of ZZTEST Parish A would like to ask you for a Sick Visit (" . pc_ref($reqC) . "):\n📅 ") && str_contains($wa['text'], '10:00–10:30 AM') && str_contains($wa['text'], "\n📍 Hospital A, Ward 3\n") && str_ends_with($wa['text'], 'Thank you, Father.'), 'The message reads as designed: greeting, service, date, place, link, thanks');
+check(!str_contains($wa['text'] ?? 'Carl Card', 'Carl Card'), 'The WhatsApp message does not name the patient');
+$page = $card();
+check(str_contains($page, 'Awaiting Reply') && str_contains($page, 'Confirm</button>') && str_contains($page, 'Change Priest') && $noWarn($page), 'Then the card shows Awaiting Reply, with Confirm and Change Priest');
+$state = json_decode($card('&state=1'), true)['state'] ?? '';
+$r = $send(['priest_id' => $D] + $f);
+check(($r['ok'] ?? false) && $r['url'] === null && (int)$booking($reqC)['priest_id'] === $D, 'Change Priest: moved to Father D (no WhatsApp number, so no message)');
+check($tok1 !== '' && pw_find_by_token($pdo, $tok1) === null, 'Father C\'s old answer link stops working, so he cannot answer for Father D');
+http('adminA', "pastoral-assign.php?id=$reqC", ['csrf' => $tA, 'action' => 'whatsapp_accept']);
+check($booking($reqC)['status'] === 'accepted' && str_contains($card(), 'Confirmed by ZZTEST'), 'Confirm: the visit is confirmed, with the admin who confirmed it');
+$now = json_decode($card('&state=1'), true)['state'] ?? '';
+check($state !== '' && $now !== '' && $now !== $state, 'The open card can see that the booking changed, so it refreshes by itself');
+$page = $card('&change=1');
+check(str_contains($page, 'ZZTEST Fr D (booked now)') && !preg_match('/<option value="' . $D . '"[^>]*selected/', $page) && $noWarn($page), 'Change Priest suggests somebody else than the one booked now');
+$page = $card('', 'super');
+check(str_contains($page, 'View only') && !str_contains($page, 'name="action"') && !str_contains($card('&change=1', 'super'), 'name="action"'), 'The Super Admin sees the card without any buttons');
+check(http('frA', "pastoral-assign.php?id=$reqC&state=1")['code'] === 302, 'A priest account cannot read the card\'s state');
+
+section('9. The schedule card: totals, priest filter, days');
+$nums = fn(string $h) => preg_match_all('/<dd>(\d+)<\/dd>/', $h, $m) ? array_map('intval', $m[1]) : [];
+$count = fn(string $where) => (int)one($pdo, "SELECT COUNT(*) FROM priest_assignments WHERE church_id = ? AND ends_at > NOW() - INTERVAL 1 DAY AND $where", [$TA]);
+$sch = http('adminA', 'pastoral-schedule.php')['body'];
+check($nums($sch) === [$count("status IN ('proposed','accepted')"), $count("status = 'accepted'"), $count("status = 'proposed'")] && $nums($sch)[0] > 0 && $noWarn($sch), 'Appointments, Confirmed and Awaiting Reply are the real numbers');
+check(str_contains($sch, date('j F Y', strtotime($day(5, '10:00')))) && str_contains($sch, 'href="pastoral-assign.php?id=' . $reqC . '"'), 'An appointment is listed under its date and opens its card');
+check(!preg_match('/Carl Card|Patricia Patient|Secret Lane|Hospital A/', $sch), 'No names or addresses of parishioners on the schedule');
+$reqN = $sick($day(6, '10:00'), 'Nora New');
+$sch = http('adminA', 'pastoral-schedule.php')['body'];
+check(str_contains($sch, 'Needs a priest') && str_contains($sch, 'pastoral-assign.php?id=' . $reqN . '"') && str_contains($sch, 'Pending Assignment'), 'A request without a priest is at the top');
+$one = http('adminA', "pastoral-schedule.php?priest=$D")['body'];
+check($nums($one)[0] === $count("status IN ('proposed','accepted') AND priest_id = " . (int)$D) && str_contains($one, 'id=' . $reqC . '"') && !str_contains($one, 'id=' . $reqN . '"')
+    && !preg_match('/psx-who">.*?<\/svg>\s*ZZTEST Fr [ABC]/s', $one), 'Choosing a priest shows only his appointments and totals');
+check($nums(http('adminA', "pastoral-schedule.php?priest=$Z")['body']) === $nums($sch), 'A priest of another parish in the address is ignored');
+
+// =====================================================================================================
+section('10. The priest\'s own page from WhatsApp: leave and timetable, without signing in');
+require_once __DIR__ . '/../includes/priest_page.php';
+$tA = csrf_of(http('adminA', 'priests-manage.php')['body']);
+$r = js(http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'send_page', 'priest_id' => $C, 'ajax' => '1']));
+parse_str((string)parse_url($r['url'] ?? '', PHP_URL_QUERY), $wa);
+$wa['text'] ??= '';
+$k = preg_match('/https:\/\/[a-z0-9-]+\.trycloudflare\.com\/\S*priest-page\.php\?k=(\S+)/', $wa['text'], $m) ? $m[1] : '';
+check(str_starts_with((string)($r['url'] ?? ''), 'https://wa.me/60123456789?') && $k !== '' && str_contains($wa['text'], 'Dear ZZTEST Fr C,'), 'The office sends Father C his page: a WhatsApp message with a Cloudflare link');
+$r = js(http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'send_page', 'priest_id' => $D, 'ajax' => '1']));
+check(($r['ok'] ?? null) === false && ($r['url'] ?? null) === null, 'A priest without a number: nothing to send');
+$r = js(http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'send_page', 'priest_id' => $Z, 'ajax' => '1']));
+check(($r['ok'] ?? null) === false, 'A priest of another parish cannot be sent a page');
+
+$dayOf = fn(int $n) => date('Y-m-d', strtotime("+$n day"));
+$visit = fn(int $n, string $hm, string $status) => (function () use ($pdo, $TA, $C, $sick, $day, $n, $hm, $status) {
+    $s = $day($n, $hm);
+    $pdo->prepare("INSERT INTO priest_assignments (church_id, request_id, priest_id, service, starts_at, ends_at, status) VALUES (?, ?, ?, 'sick_visit', ?, ? + INTERVAL 30 MINUTE, ?)")
+        ->execute([$TA, $sick($s, 'Vera Visit'), $C, $s, $s, $status]);
+    return (int)$pdo->lastInsertId();
+})();
+$v1 = $visit(20, '10:00', 'accepted');
+$v2 = $visit(40, '10:00', 'proposed');
+$url = "priest-page.php?k=$k";
+$pg = http('phone', $url);   // a phone that has never signed in
+check($pg['code'] === 200 && str_contains($pg['body'], 'ZZTEST Fr C') && str_contains($pg['body'], date('l, j F Y', strtotime($dayOf(20)))) && str_contains($pg['body'], 'Download my timetable') && $noWarn($pg['body']), 'Father C opens it without signing in and sees his visits');
+check(!preg_match('/Vera Visit|ZZTEST Fr [ABD]|Sam Son/', $pg['body']), 'No parishioner names and no other priest on it');
+$sig = substr($k, -40);
+check(str_contains(http('x1', 'priest-page.php?k=' . substr($k, 0, -1) . (substr($k, -1) === '0' ? '1' : '0'))['body'], 'no longer works')
+    && str_contains(http('x1', "priest-page.php?k=$B-" . explode('-', $k)[1] . "-$sig")['body'], 'no longer works')
+    && str_contains(http('x1', "priest-page.php?k=$C-" . date('Ymd', strtotime('+5 year')) . "-$sig")['body'], 'no longer works')
+    && str_contains(http('x1', 'priest-page.php')['body'], 'no longer works'), 'A changed link (signature, another priest, a later date, or none) is refused');
+$old = $pdo->query("SELECT * FROM church_priests WHERE priest_id = $C")->fetch();
+$past = (int)date('Ymd', strtotime('-1 day'));
+check(pp_find($pdo, $C . '-' . $past . '-' . pp_sign($old, $past)) === null, 'A link past its last day is refused');
+
+$pdf = http('phone', "$url&pdf=1");
+$xref = preg_match('/startxref\n(\d+)/', $pdf['body'], $m) ? (int)$m[1] : -1;
+check(stripos($pdf['head'], 'application/pdf') !== false && stripos($pdf['head'], 'attachment; filename="Timetable ZZTEST Fr C') !== false && str_starts_with($pdf['body'], '%PDF-1.4') && substr($pdf['body'], $xref, 4) === 'xref', 'The timetable downloads as a PDF file');
+check(str_contains($pdf['body'], '(' . date('l, j F Y', strtotime($dayOf(20))) . ')') && str_contains($pdf['body'], '(Sick Visit)') && str_contains($pdf['body'], '(Confirmed)') && str_contains($pdf['body'], '(Not answered yet)') && !str_contains($pdf['body'], 'Vera Visit'), 'It lists the visits by day, without the patient\'s name');
+$many = array_fill(0, 30, ['starts_at' => $dayOf(1) . ' 09:00:00', 'ends_at' => $dayOf(1) . ' 09:30:00', 'service' => 'sick_visit', 'status' => 'accepted', 'request_id' => 1, 'place' => 'Wad (3) \\ Queen – 病房 ' . str_repeat('Jalan ', 30)]);
+$big = pp_timetable_pdf($old + ['church_name' => 'ZZTEST Parish A'], $many, []);
+check(preg_match('/\/Count (\d+)/', $big, $m) && (int)$m[1] > 2 && str_contains($big, '\\(3\\)') && preg_match_all('/%%EOF/', $big) === 1, 'A long timetable runs over several pages; brackets and other alphabets do not break it');
+
+$tok = csrf_of($pg['body']);
+$save = fn(array $f, string $who = 'phone') => http($who, $url, $f + ['csrf' => $tok, 'action' => 'add_leave', 'k' => $k]);
+$leaves = fn() => $pdo->query("SELECT * FROM priest_leave WHERE priest_id = $C ORDER BY leave_id")->fetchAll();
+$n0 = count($leaves());
+http('phone', $url, ['csrf' => 'wrong', 'action' => 'add_leave', 'k' => $k, 'from' => $dayOf(30), 'to' => $dayOf(31)]);
+$save(['from' => $dayOf(-2), 'to' => $dayOf(1)]);
+$save(['from' => $dayOf(31), 'to' => $dayOf(30)]);
+$save(['from' => 'soon', 'to' => '']);
+check(count($leaves()) === $n0, 'Refused: no valid form token, a day in the past, the last day before the first, text instead of a date');
+$save(['from' => $dayOf(30), 'to' => $dayOf(32), 'reason' => 'Retreat <b>']);
+$l = $leaves()[$n0] ?? null;
+check($l && $l['starts_at'] === $dayOf(30) . ' 00:00:00' && $l['ends_at'] === $dayOf(32) . ' 23:59:00' && $l['created_by'] === null, 'Father C adds three whole days of leave from his phone');
+$pm = http('adminA', 'priests-manage.php')['body'];
+check(str_contains($pm, pp_leave_text($l)) && str_contains($pm, 'Added by the priest') && str_contains($pm, 'Retreat &lt;b&gt;') && $noWarn($pm), 'The parish office sees it at once, marked "Added by the priest"');
+check(!current(array_filter(pa_candidates($pdo, $TA, strtotime($dayOf(31) . ' 10:00'), strtotime($dayOf(31) . ' 11:00'), null), fn($c) => $c['priest_id'] === $C))['available'], 'He is no longer offered for visits on those days');
+$ask = $save(['from' => $dayOf(20), 'to' => $dayOf(20)]);
+check(str_contains($ask['body'], 'You have a visit on those days') && count($leaves()) === $n0 + 1 && one($pdo, 'SELECT status FROM priest_assignments WHERE assignment_id = ?', [$v1]) === 'accepted', 'Leave over a visit: he is asked first, and nothing is saved yet');
+$save(['from' => $dayOf(20), 'to' => $dayOf(20), 'sure' => '1']);
+check(count($leaves()) === $n0 + 2 && one($pdo, 'SELECT status FROM priest_assignments WHERE assignment_id = ?', [$v1]) === 'needs_reassignment' && one($pdo, 'SELECT status FROM priest_assignments WHERE assignment_id = ?', [$v2]) === 'proposed', 'After "Yes" it is saved and only that visit goes to "Needs Reassignment"');
+$ofB = (int)one($pdo, 'SELECT leave_id FROM priest_leave WHERE priest_id = ? LIMIT 1', [$B]);
+http('phone', $url, ['csrf' => $tok, 'action' => 'remove_leave', 'k' => $k, 'leave_id' => $ofB]);
+http('phone', $url, ['csrf' => $tok, 'action' => 'remove_leave', 'k' => $k, 'leave_id' => (int)$l['leave_id']]);
+check($ofB && one($pdo, 'SELECT 1 FROM priest_leave WHERE leave_id = ?', [$ofB]) && !one($pdo, 'SELECT 1 FROM priest_leave WHERE leave_id = ?', [(int)$l['leave_id']]), 'He can remove his own leave, never another priest\'s');
+http('adminA', 'priests-manage.php', ['csrf' => $tA, 'action' => 'set_whatsapp', 'priest_id' => $C, 'whatsapp' => '012-999 8888']);
+check(str_contains(http('phone', $url)['body'], 'no longer works') && http('phone', "$url&pdf=1")['code'] === 200 && !str_starts_with(http('phone', "$url&pdf=1")['body'], '%PDF'), 'Changing his WhatsApp number stops the links sent before');
 
 finish();

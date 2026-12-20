@@ -24,7 +24,7 @@ const PA_SERVICES = [
 const PA_TRAVEL_BUFFER_MIN = 15;       // minutes kept free between two bookings of the same priest
 const PA_PLANNED_WINDOW_H = 4;         // a confirmed booking this close in time gives the priest's planned location
 const PA_STATUS = [
-    'proposed'           => ['Awaiting priest', 'is-wait'],
+    'proposed'           => ['Awaiting Reply', 'is-wait'],
     'accepted'           => ['Confirmed', 'is-ok'],
     'needs_reassignment' => ['Needs Reassignment', 'is-flag'],
     'completed'          => ['Completed', 'is-done'],
@@ -195,13 +195,6 @@ function pa_suggest(array $candidates): ?array
     return null;
 }
 
-/** Why the distance is unknown, in words (for the screen and the AI). */
-function pa_loc_text(array $c): string
-{
-    if ($c['distance_m'] !== null) return pa_dist_text($c['distance_m']) . ' (from a confirmed booking)';
-    return 'Distance unknown (no confirmed booking nearby)';
-}
-
 // ---- Reading assignments --------------------------------------------------------------------------------
 
 /** One assignment with its priest; null when it does not exist. */
@@ -238,7 +231,7 @@ function pa_why_not(PDO $pdo, int $churchId, int $priestId, int $s, int $e, int 
     return null;
 }
 
-/** Assign (or reassign / reschedule) one request to a priest. Status becomes "Awaiting priest". [ok, message]. */
+/** Assign (or reassign / reschedule) one request to a priest. Status becomes "Awaiting Reply". [ok, message]. */
 function pa_assign_request(PDO $pdo, array $req, int $priestId, int $s, int $e, int $adminId): array
 {
     if (!isset(PA_SERVICES[$req['service']])) return [false, 'This kind of request does not need a priest assignment.'];
@@ -251,11 +244,14 @@ function pa_assign_request(PDO $pdo, array $req, int $priestId, int $s, int $e, 
     $pt = pa_request_point($req);
     $args = [$priestId, date('Y-m-d H:i:s', $s), date('Y-m-d H:i:s', $e), $pt[0] ?? null, $pt[1] ?? null];
     if ($old) {
+        // The parishioner was told the visit is confirmed: say it is being re-arranged (with the old priest and time).
+        if ($old['status'] === 'accepted') pa_notify_requesters($pdo, (int)$old['assignment_id'], 'changing');
+        // The old answer link is cleared too: it must never answer for the new booking.
         $pdo->prepare("UPDATE priest_assignments SET priest_id = ?, starts_at = ?, ends_at = ?, lat = ?, lng = ?, status = 'proposed',
-                              flag_reason = NULL, flagged_at = NULL, confirmed_via = NULL, confirmed_by = NULL, confirmed_at = NULL, response_note = NULL
+                              flag_reason = NULL, flagged_at = NULL, confirmed_via = NULL, confirmed_by = NULL, confirmed_at = NULL, response_note = NULL,
+                              reply_token = NULL, reply_expires = NULL
                         WHERE assignment_id = ?")->execute([...$args, (int)$old['assignment_id']]);
         $aid = (int)$old['assignment_id'];
-        $changedPriest = (int)$old['priest_id'] !== $priestId;
     } else {
         $pdo->prepare("INSERT INTO priest_assignments (church_id, kind, request_id, priest_id, service, starts_at, ends_at, lat, lng, created_by)
                        VALUES (?, 'request', ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -327,7 +323,7 @@ function pa_flag(PDO $pdo, int $assignmentId, string $reason, ?string $note = nu
  * Records leave and flags every UPCOMING assignment of that priest that overlaps it as "Needs Reassignment".
  * Completed assignments are never touched. [ok, message, flagged count].
  */
-function pa_record_leave(PDO $pdo, array $priest, int $s, int $e, string $reason, int $adminId): array
+function pa_record_leave(PDO $pdo, array $priest, int $s, int $e, string $reason, ?int $adminId): array   // $adminId null: the priest did it
 {
     if ($e <= $s) return [false, 'The leave must end after it starts.', 0];
     $pdo->prepare('INSERT INTO priest_leave (priest_id, starts_at, ends_at, reason, created_by) VALUES (?, ?, ?, ?, ?)')

@@ -171,6 +171,10 @@ if ($q !== '') {
 $stmt = $pdo->prepare('SELECT r.request_id, r.service, r.status, r.details, r.created_at, u.user_name, u.user_phone, u.user_email FROM pastoral_requests r JOIN user u ON u.user_id = r.user_id WHERE ' . implode(' AND ', $where) . ' ORDER BY (r.status = \'submitted\') DESC, r.created_at DESC, r.request_id DESC' . (($_GET['export'] ?? '') === 'csv' ? '' : ' LIMIT 300'));
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
+// The booking of each listed request, for the Priest column.
+$stmt = $pdo->prepare("SELECT a.request_id, a.status, p.priest_name FROM priest_assignments a LEFT JOIN church_priests p ON p.priest_id = a.priest_id WHERE a.church_id = ? AND a.status <> 'cancelled'");
+$stmt->execute([$churchId]);
+$bookings = array_column($stmt->fetchAll(), null, 'request_id');
 $tiles = ['submitted' => ['Submitted', 't-blue'], 'review' => ['Under Review', 't-lilac'], 'given' => ['Approved', 't-green'], 'declined' => ['Declined', 't-red']];
 
 // ---- Generate Report: the list as filtered, as a CSV ----
@@ -252,7 +256,7 @@ include __DIR__ . '/includes/header.php';
     <?php else: ?>
         <div class="reg-table-wrap sr-table-wrap">
             <table class="reg-table sr-table">
-                <thead><tr><th>ID</th><th>Service</th><th>About</th><th>Requested by</th><th>Status</th><th>Sent</th><th>Action</th></tr></thead>
+                <thead><tr><th>ID</th><th>Service</th><th>About</th><th>Requested by</th><th>Priest</th><th>Status</th><th>Sent</th><th>Action</th></tr></thead>
                 <tbody>
                 <?php foreach ($rows as $r):
                     [$stLabel, $stClass] = pc_status($r['status']);
@@ -264,6 +268,10 @@ include __DIR__ . '/includes/header.php';
                         <td data-label="Service"><span class="sr-sac s-pastoral"><?= e(pc_title($pdo, $r['service'], $churchId)) ?></span></td>
                         <td data-label="About"><?= e(pc_summary($r['service'], $d)) ?: '&mdash;' ?></td>
                         <td data-label="Requested by"><?= e($r['user_name']) ?><small><?= e($r['user_phone'] ?: $r['user_email']) ?></small></td>
+                        <td data-label="Priest"><?php $bk = $bookings[$r['request_id']] ?? null; $to = 'pastoral-assign.php?id=' . (int)$r['request_id'];
+                            if (!isset(PA_SERVICES[$r['service']]) || (!$bk && ($isSuper || $r['status'] === 'declined'))): ?>&mdash;
+                            <?php elseif (!$bk): ?><a class="pm-assign" href="<?= $to ?>">Assign</a>
+                            <?php else: ?><a class="pm-priest" href="<?= $to ?>"><?= e($bk['priest_name'] ?: 'No priest') ?><span class="pa-status <?= e(PA_STATUS[$bk['status']][1]) ?>"><?= e(PA_STATUS[$bk['status']][0]) ?></span></a><?php endif; ?></td>
                         <td data-label="Status"><span class="sx-badge <?= $stClass ?>"><?= e($stLabel) ?></span><?= $r['status'] === 'submitted' ? '<span class="needs-review-tag">Needs review</span>' : '' ?></td>
                         <td data-label="Sent"><?= e(date('d M Y', strtotime($r['created_at']))) ?></td>
                         <td data-label="Action"><a class="sr-review" href="<?= $link ?>"><?= sx_icon('right', 12) ?> <?= $isSuper ? 'View' : 'Review' ?></a></td>

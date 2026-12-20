@@ -49,3 +49,5 @@ uploads/church_gallery/*
 logs/calendar-summaries/
 logs/admin-ai/
 database/backup/
+logs/priest-link.key
+logs/phone-link.lock
